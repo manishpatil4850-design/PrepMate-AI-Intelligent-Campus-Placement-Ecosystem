@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # PrepMate AI — Your Personal AI Placement Coach
 
 ## Project Overview
@@ -123,3 +124,16 @@ npx eslint firestore.rules
 - **Verified Career Portals vs. Live Scraping:** The Internship & Placement Portal links to verified official university career pages (`Google`, `Microsoft`, `Amazon`, `Atlassian`, `Stripe`, `NVIDIA`, `GitHub`) plus clearly labeled sample development listings rather than fabricating job openings or unverified URLs.
 - **Email Verification:** Firestore write rules enforce verified accounts (`email_verified == true`). Google Sign-In accounts are verified automatically; Email/Password registrants receive a verification email before cloud writes are enabled.
 - **Security Rules Review:** Always review and further tailor `firestore.rules` to your institution's production policies before launching broadly.
+=======
+<div align="center">
+
+<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+
+  <h1>Built with AI Studio</h2>
+
+  <p>The fastest path from prompt to production with Gemini.</p>
+
+  <a href="https://aistudio.google.com/apps">Start building</a>
+
+</div>
+>>>>>>> a26931c755cf5e9b7799bbf022cd45c6931e1189
