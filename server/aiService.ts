@@ -8,8 +8,8 @@ const DEFAULT_DEEP_FAILOVER_CHAIN = [
   DEEP_GEMINI_MODEL,
   'gemini-3.1-pro-preview',
   'gemini-3.7-flash',
-  FAST_GEMINI_MODEL,
   'gemini-2.5-flash',
+  FAST_GEMINI_MODEL,
 ];
 
 const DEFAULT_FAST_FAILOVER_CHAIN = [
@@ -236,7 +236,7 @@ export class ModelHealthTracker {
     const chain = explicitChain && explicitChain.length > 0 ? explicitChain : getModelChain(profile);
     const toAttempt = (model: string) => ({
       model,
-      useThinkingLow: model === DEEP_GEMINI_MODEL || model.includes('pro'),
+      useThinkingLow: model === DEEP_GEMINI_MODEL || (model.startsWith('gemini-3') && model.includes('pro')),
     });
 
     const healthy: string[] = [];
@@ -273,8 +273,12 @@ export const modelHealthTracker = new ModelHealthTracker(45_000, 15 * 60 * 1000)
 let cachedClient: GoogleGenAI | null = null;
 let cachedApiKey: string | null = null;
 
+export function normalizeApiKey(rawKey: string | undefined): string {
+  return (rawKey ?? '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
 export function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = normalizeApiKey(process.env.GEMINI_API_KEY);
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new AiServiceError(
       'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in your server or Vercel Environment Variables.',
@@ -381,7 +385,15 @@ export function extractReadableStreamPreview(partialJson: string, maxLen = 240):
 }
 
 export function extractRawErrorMessage(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' &&
+          err !== null &&
+          'message' in err &&
+          typeof (err as { message: unknown }).message === 'string'
+        ? (err as { message: string }).message
+        : String(err);
   try {
     const parsed = JSON.parse(raw) as { error?: { message?: string } };
     if (parsed?.error?.message) {
@@ -457,10 +469,13 @@ export function classifyAiError(err: unknown): AiServiceError {
     statusHint === 401 ||
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
+    lower.includes('api_key_expired') ||
+    lower.includes('api key expired') ||
+    lower.includes('invalid header value') ||
     lower.includes('permission_denied')
   ) {
     return new AiServiceError(
-      'Gemini API authentication failed. Please verify the configured API key.',
+      'Gemini API authentication failed. Please verify the GEMINI_API_KEY configured in your environment variables.',
       403,
       'AUTH_ERROR',
       false
@@ -470,10 +485,23 @@ export function classifyAiError(err: unknown): AiServiceError {
   if (
     statusHint === 404 ||
     lower.includes('404') ||
-    (lower.includes('model') && (lower.includes('not found') || lower.includes('is not supported')))
+    (lower.includes('model') &&
+      (lower.includes('not found') || lower.includes('is not supported') || lower.includes('does not exist')))
   ) {
     return new AiServiceError(
       'The selected AI model is currently unavailable; switching to a fallback model.',
+      503,
+      'MODEL_UNAVAILABLE',
+      true
+    );
+  }
+
+  if (
+    statusHint === 400 &&
+    (lower.includes('thinking') || lower.includes('schema') || lower.includes('invalid_argument'))
+  ) {
+    return new AiServiceError(
+      'The selected AI model rejected a request parameter; retrying with fallback settings.',
       503,
       'MODEL_UNAVAILABLE',
       true
@@ -503,10 +531,14 @@ export function classifyAiError(err: unknown): AiServiceError {
     lower.includes('503') ||
     lower.includes('unavailable') ||
     lower.includes('high demand') ||
-    lower.includes('overloaded')
+    lower.includes('overloaded') ||
+    lower.includes('fetch failed') ||
+    lower.includes('econnreset') ||
+    lower.includes('enotfound') ||
+    lower.includes('eai_again')
   ) {
     return new AiServiceError(
-      'Gemini AI is temporarily experiencing high demand. Please retry in a few seconds.',
+      'Gemini AI is temporarily unavailable or experiencing high demand. Please retry in a few seconds.',
       503,
       'SERVICE_OVERLOADED',
       true
@@ -689,6 +721,9 @@ export async function generateStructuredJson<T extends Record<string, unknown>>(
       lastError = classified;
 
       const { retryDelaySec } = recordModelFailure(tracker, model, classified, err);
+      console.warn(
+        `[PrepMate AI] ${options.endpoint} | attempt=${i + 1}/${attempts.length} | model=${model} | code=${classified.code} | status=${classified.status} | detail=${extractRawErrorMessage(err).slice(0, 240)}`
+      );
       if (classified.code === 'SERVICE_OVERLOADED' && !firstTransientOverload) {
         firstTransientOverload = classified;
       }
@@ -790,6 +825,9 @@ export async function streamStructuredJson<T extends Record<string, unknown>>(
       lastError = classified;
 
       const { retryDelaySec } = recordModelFailure(tracker, model, classified, err);
+      console.warn(
+        `[PrepMate AI Stream] ${options.endpoint} | attempt=${i + 1}/${attempts.length} | model=${model} | code=${classified.code} | status=${classified.status} | detail=${extractRawErrorMessage(err).slice(0, 240)}`
+      );
       if (classified.code === 'SERVICE_OVERLOADED' && !firstTransientOverload) {
         firstTransientOverload = classified;
       }

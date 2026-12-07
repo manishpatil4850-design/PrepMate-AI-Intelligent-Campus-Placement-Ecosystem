@@ -1,8 +1,6 @@
-import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { Type } from '@google/genai';
-import { extractText } from 'unpdf';
 import {
   AiServiceError,
   TtlCache,
@@ -323,7 +321,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     // Guard against serverless adapters that pre-parse req.body and drain the request stream
-    if (req.readableEnded && req.body !== undefined) {
+    if (req.readableEnded && isRecord(req.body)) {
       (req as unknown as { _body?: boolean })._body = true;
     }
     next();
@@ -346,11 +344,13 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const rawKey = (process.env.GEMINI_API_KEY ?? '').trim().replace(/^["']|["']$/g, '');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json({
       status: 'ok',
       service: 'PrepMate AI API',
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      runtime: process.env.VERCEL ? 'vercel-serverless' : 'node-express',
+      geminiConfigured: Boolean(rawKey && rawKey !== 'MY_GEMINI_API_KEY'),
       cacheEntries: {
         dsa: dsaStaticCache.size(),
         aptitude: aptitudeExplainCache.size(),
@@ -391,6 +391,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
 
       let extractedText = '';
       if (isPdf) {
+        const { extractText } = await import('unpdf');
         const result = await extractText(new Uint8Array(file.buffer), { mergePages: true });
         extractedText = String(result.text ?? '');
       } else {

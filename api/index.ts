@@ -29,29 +29,60 @@ export function normalizeVercelApiUrl(rawUrl: string): string {
 }
 
 export function createVercelHandler(options?: CreateApiAppOptions) {
-  const app = options ? createApiApp(options) : getSharedApiApp();
+  let localApp: Express | null = null;
+
   return async function vercelApiHandler(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    req.url = normalizeVercelApiUrl(req.url ?? '/api');
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const done = () => {
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      };
-      res.once('finish', done);
-      res.once('close', done);
-      res.once('error', (err) => {
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
+    try {
+      const app = options ? (localApp ??= createApiApp(options)) : getSharedApiApp();
+      const normalizedUrl = normalizeVercelApiUrl(req.url ?? '/api');
+      try {
+        req.url = normalizedUrl;
+      } catch {
+        Object.defineProperty(req, 'url', {
+          value: normalizedUrl,
+          configurable: true,
+          writable: true,
+        });
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const done = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        res.once('finish', done);
+        res.once('close', done);
+        res.once('error', (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+        (app as unknown as (req: IncomingMessage, res: ServerResponse) => void)(req, res);
       });
-      (app as unknown as (req: IncomingMessage, res: ServerResponse) => void)(req, res);
-    });
+    } catch (err) {
+      console.error('[PrepMate Vercel Handler] Unhandled request failure:', err);
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            error:
+              err instanceof Error && err.message
+                ? err.message
+                : 'The AI backend encountered an unexpected server error. Please retry.',
+            code: 'INTERNAL_ERROR',
+            retryable: true,
+          })
+        );
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
   };
 }
 
 export default createVercelHandler();
-

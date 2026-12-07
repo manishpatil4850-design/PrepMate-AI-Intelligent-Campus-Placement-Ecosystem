@@ -12,6 +12,7 @@ import {
   extractAndParseJsonObject,
   extractReadableStreamPreview,
   generateStructuredJson,
+  normalizeApiKey,
   streamStructuredJson,
 } from './aiService';
 
@@ -167,6 +168,24 @@ describe('classifyAiError', () => {
     assert.equal(notFound.status, 503);
     assert.equal(notFound.code, 'MODEL_UNAVAILABLE');
     assert.equal(notFound.retryable, true);
+
+    const invalidArg = classifyAiError({ status: 400, message: 'Thinking level is not supported for this model' });
+    assert.equal(invalidArg.status, 503);
+    assert.equal(invalidArg.code, 'MODEL_UNAVAILABLE');
+    assert.equal(invalidArg.retryable, true);
+
+    const expiredKey = classifyAiError(new Error('400 API_KEY_EXPIRED'));
+    assert.equal(expiredKey.status, 403);
+    assert.equal(expiredKey.code, 'AUTH_ERROR');
+    assert.equal(expiredKey.retryable, false);
+
+    const netErr = classifyAiError(new Error('TypeError: fetch failed ECONNRESET'));
+    assert.equal(netErr.status, 503);
+    assert.equal(netErr.code, 'SERVICE_OVERLOADED');
+    assert.equal(netErr.retryable, true);
+
+    assert.equal(normalizeApiKey('  "AIzaSyTestKey\\n"  '), 'AIzaSyTestKey\\n');
+    assert.equal(normalizeApiKey('  "AIzaSyTestKey"\n'), 'AIzaSyTestKey');
   });
 });
 
