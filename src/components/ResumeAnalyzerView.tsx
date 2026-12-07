@@ -1,38 +1,74 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Crosshair,
   FileText,
   History,
   Loader2,
+  PlusCircle,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { analyzeResumeApi, extractResumeFile, type StreamProgressUpdate } from '../lib/api';
-import { SAMPLE_RESUME_TEXT, TARGET_ROLES } from '../data/curatedData';
+import { ROLE_REQUIREMENTS, SAMPLE_RESUME_TEXT, TARGET_ROLES } from '../data/curatedData';
 import type { ResumeAnalysisRecord } from '../types';
 
+const MAX_RESUME_BYTES = 5 * 1024 * 1024;
+
 export function ResumeAnalyzerView() {
-  const { profile, dataLoading, resumeAnalyses, saveResumeAndAnalysis, notify } = useApp();
+  const { profile, dataLoading, resumeAnalyses, saveResumeAndAnalysis, saveProfile, notify } = useApp();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const roleManuallyChanged = useRef(false);
 
   const [targetRole, setTargetRole] = useState(profile?.targetRole || 'Full Stack Developer');
+  const [jobDescription, setJobDescription] = useState('');
+  const [showJdInput, setShowJdInput] = useState(false);
   const [fileName, setFileName] = useState('');
   const [fileSizeBytes, setFileSizeBytes] = useState(0);
   const [resumeText, setResumeText] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [syncingSkills, setSyncingSkills] = useState(false);
   const [streamProgress, setStreamProgress] = useState<StreamProgressUpdate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedReport, setSelectedReport] = useState<ResumeAnalysisRecord | null>(
     resumeAnalyses[0] ?? null
   );
 
+  useEffect(() => {
+    if (!roleManuallyChanged.current && profile?.targetRole) {
+      setTargetRole(profile.targetRole);
+    }
+  }, [profile?.targetRole]);
+
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
+
+    const lowerName = file.name.toLowerCase();
+    const validType =
+      file.type === 'application/pdf' ||
+      file.type === 'text/plain' ||
+      lowerName.endsWith('.pdf') ||
+      lowerName.endsWith('.txt');
+    if (!validType) {
+      const msg = 'Unsupported file format. Please select a PDF (.pdf) or plain text (.txt) resume.';
+      setError(msg);
+      notify('error', msg);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      const msg = 'File exceeds the 5 MB limit. Please upload a smaller PDF or TXT file.';
+      setError(msg);
+      notify('error', msg);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     setExtracting(true);
     try {
       const extracted = await extractResumeFile(file);
@@ -72,9 +108,14 @@ export function ResumeAnalyzerView() {
     setAnalyzing(true);
     setStreamProgress({ stage: 'Auditing resume sections and ATS keywords...', progress: 10, previewText: '' });
     try {
-      const result = await analyzeResumeApi(resumeText.trim(), targetRole.trim(), (update) => {
-        setStreamProgress(update);
-      });
+      const result = await analyzeResumeApi(
+        resumeText.trim(),
+        targetRole.trim(),
+        (update) => {
+          setStreamProgress(update);
+        },
+        jobDescription
+      );
       const saved = await saveResumeAndAnalysis({
         fileName: fileName || `${targetRole.replace(/\s+/g, '_')}_Resume.txt`,
         fileSizeBytes: fileSizeBytes || resumeText.length,
@@ -95,6 +136,51 @@ export function ResumeAnalyzerView() {
   }
 
   const activeReport = selectedReport ?? resumeAnalyses[0] ?? null;
+
+  const roleComparison = useMemo(() => {
+    if (!activeReport) return null;
+    const blueprint =
+      ROLE_REQUIREMENTS.find((r) => r.role === activeReport.targetRole) ?? ROLE_REQUIREMENTS[0];
+    const identifiedLower = activeReport.identifiedSkills.map((s) => s.toLowerCase());
+    const matched: string[] = [];
+    const missing: string[] = [];
+    for (const reqSkill of blueprint.requiredSkills) {
+      const norm = reqSkill.toLowerCase();
+      const found = identifiedLower.some(
+        (owned) => owned === norm || owned.includes(norm) || norm.includes(owned)
+      );
+      if (found) matched.push(reqSkill);
+      else missing.push(reqSkill);
+    }
+    const matchPercent =
+      blueprint.requiredSkills.length > 0
+        ? Math.round((matched.length / blueprint.requiredSkills.length) * 100)
+        : 0;
+    const profileSkillsLower = new Set((profile?.skills ?? []).map((s) => s.toLowerCase()));
+    const newSkillsForProfile = activeReport.identifiedSkills.filter(
+      (s) => !profileSkillsLower.has(s.toLowerCase())
+    );
+    return {
+      role: blueprint.role,
+      matched,
+      missing,
+      matchPercent,
+      newSkillsForProfile,
+    };
+  }, [activeReport, profile?.skills]);
+
+  async function handleSyncSkillsToProfile() {
+    if (!profile || !roleComparison || roleComparison.newSkillsForProfile.length === 0) return;
+    setSyncingSkills(true);
+    try {
+      const merged = Array.from(new Set([...profile.skills, ...roleComparison.newSkillsForProfile])).slice(0, 40);
+      await saveProfile({ skills: merged });
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to sync skills to profile.');
+    } finally {
+      setSyncingSkills(false);
+    }
+  }
 
   return (
     <div className="space-y-8">
@@ -132,7 +218,10 @@ export function ResumeAnalyzerView() {
             <select
               id="resume-target-role"
               value={targetRole}
-              onChange={(e) => setTargetRole(e.target.value)}
+              onChange={(e) => {
+                roleManuallyChanged.current = true;
+                setTargetRole(e.target.value);
+              }}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             >
               {TARGET_ROLES.map((role) => (
@@ -141,6 +230,25 @@ export function ResumeAnalyzerView() {
                 </option>
               ))}
             </select>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowJdInput((v) => !v)}
+              className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              {showJdInput ? '− Hide optional Job Description' : '+ Compare against a specific Job Description (optional)'}
+            </button>
+            {showJdInput && (
+              <textarea
+                rows={4}
+                value={jobDescription}
+                onChange={(e) => setJobDescription(e.target.value)}
+                placeholder="Paste a company job description or required skills list to tailor ATS keyword matching..."
+                className="mt-2 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+              />
+            )}
           </div>
 
           {/* File Upload Dropzone */}
@@ -352,6 +460,57 @@ export function ResumeAnalyzerView() {
                   </p>
                 </div>
               </div>
+
+              {/* Role Alignment & Profile Sync */}
+              {roleComparison && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Crosshair className="h-4 w-4 text-indigo-500" />
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Role Benchmark Comparison ({roleComparison.role})
+                      </h3>
+                    </div>
+                    <span className="font-mono text-xs font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                      {roleComparison.matchPercent}% core skill match
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                        Matched Role Skills ({roleComparison.matched.length})
+                      </p>
+                      <p className="mt-1 text-slate-600 dark:text-slate-300">
+                        {roleComparison.matched.length > 0 ? roleComparison.matched.join(' · ') : 'None detected yet'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-amber-700 dark:text-amber-400">
+                        Missing Role Skills ({roleComparison.missing.length})
+                      </p>
+                      <p className="mt-1 text-slate-600 dark:text-slate-300">
+                        {roleComparison.missing.length > 0 ? roleComparison.missing.join(' · ') : 'All core role skills covered'}
+                      </p>
+                    </div>
+                  </div>
+                  {profile && roleComparison.newSkillsForProfile.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Found {roleComparison.newSkillsForProfile.length} skill(s) not yet in your profile
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleSyncSkillsToProfile()}
+                        disabled={syncingSkills}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950 disabled:opacity-60"
+                      >
+                        {syncingSkills ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PlusCircle className="h-3.5 w-3.5" />}
+                        Sync Skills to Profile
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Identified Skills & Missing Keywords (Zero-pill clean inline typography) */}
               <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4">

@@ -1,13 +1,46 @@
+import { createHash } from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 export const FAST_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 export const DEEP_GEMINI_MODEL = 'gemini-4-hydrogen';
+
+const DEFAULT_DEEP_FAILOVER_CHAIN = [
+  DEEP_GEMINI_MODEL,
+  'gemini-3.1-pro-preview',
+  'gemini-3.7-flash',
+  FAST_GEMINI_MODEL,
+  'gemini-2.5-flash',
+];
+
+const DEFAULT_FAST_FAILOVER_CHAIN = [
+  FAST_GEMINI_MODEL,
+  'gemini-3.5-flash-lite',
+  'gemini-3.7-flash',
+  'gemini-2.5-flash',
+  DEEP_GEMINI_MODEL,
+];
+
+function parseModelList(envVal: string | undefined, defaults: string[]): string[] {
+  const fromEnv = (envVal ?? '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const source = fromEnv.length > 0 ? fromEnv : defaults;
+  return Array.from(new Set(source));
+}
+
+export function getModelChain(profile: ModelProfile): string[] {
+  return profile === 'deep'
+    ? parseModelList(process.env.GEMINI_DEEP_MODELS, DEFAULT_DEEP_FAILOVER_CHAIN)
+    : parseModelList(process.env.GEMINI_FAST_MODELS, DEFAULT_FAST_FAILOVER_CHAIN);
+}
 
 export type ModelProfile = 'fast' | 'deep';
 
 export type AiErrorCode =
   | 'API_KEY_MISSING'
   | 'AUTH_ERROR'
+  | 'MODEL_UNAVAILABLE'
   | 'QUOTA_EXCEEDED'
   | 'SERVICE_OVERLOADED'
   | 'TIMEOUT'
@@ -106,7 +139,12 @@ export class TtlCache<T> {
 }
 
 export function buildCacheKey(namespace: string, parts: string[]): string {
-  return `${namespace}::${parts.map((p) => p.trim().toLowerCase().replace(/\s+/g, ' ')).join('|')}`;
+  const normalized = parts.map((p) => p.trim().toLowerCase().replace(/\s+/g, ' ')).join('|');
+  if (normalized.length <= 160) {
+    return `${namespace}::${normalized}`;
+  }
+  const digest = createHash('sha256').update(normalized).digest('hex');
+  return `${namespace}::sha256:${digest}`;
 }
 
 /**
@@ -117,16 +155,27 @@ export function buildCacheKey(namespace: string, parts: string[]): string {
 export class ModelHealthTracker {
   private readonly cooldownUntil = new Map<string, number>();
   private readonly dailyExhaustedUntil = new Map<string, number>();
+  private readonly unavailableUntil = new Map<string, number>();
   private readonly cooldownMs: number;
   private readonly dailyCooldownMs: number;
+  private readonly unavailableCooldownMs: number;
 
-  constructor(cooldownMs = 45_000, dailyCooldownMs = 15 * 60 * 1000) {
+  constructor(cooldownMs = 45_000, dailyCooldownMs = 15 * 60 * 1000, unavailableCooldownMs = 30 * 60 * 1000) {
     this.cooldownMs = cooldownMs;
     this.dailyCooldownMs = dailyCooldownMs;
+    this.unavailableCooldownMs = unavailableCooldownMs;
   }
 
-  markDegraded(model: string, now = Date.now()): void {
-    this.cooldownUntil.set(model, now + this.cooldownMs);
+  markDegraded(model: string, now = Date.now(), retryDelaySec?: number): void {
+    const durationMs =
+      typeof retryDelaySec === 'number' && Number.isFinite(retryDelaySec) && retryDelaySec > 0
+        ? Math.max(5_000, Math.min(this.cooldownMs * 2, retryDelaySec * 1000))
+        : this.cooldownMs;
+    this.cooldownUntil.set(model, now + durationMs);
+  }
+
+  markUnavailable(model: string, now = Date.now()): void {
+    this.unavailableUntil.set(model, now + this.unavailableCooldownMs);
   }
 
   markDailyQuotaExhausted(model: string, retryDelaySec?: number, now = Date.now()): void {
@@ -140,11 +189,13 @@ export class ModelHealthTracker {
   markHealthy(model: string): void {
     this.cooldownUntil.delete(model);
     this.dailyExhaustedUntil.delete(model);
+    this.unavailableUntil.delete(model);
   }
 
   reset(): void {
     this.cooldownUntil.clear();
     this.dailyExhaustedUntil.clear();
+    this.unavailableUntil.clear();
   }
 
   isDegraded(model: string, now = Date.now()): boolean {
@@ -167,36 +218,53 @@ export class ModelHealthTracker {
     return true;
   }
 
-  selectOrder(profile: ModelProfile, now = Date.now()): Array<{ model: string; useThinkingLow: boolean }> {
-    const preferred =
-      profile === 'deep'
-        ? [
-            { model: DEEP_GEMINI_MODEL, useThinkingLow: true },
-            { model: FAST_GEMINI_MODEL, useThinkingLow: false },
-          ]
-        : [
-            { model: FAST_GEMINI_MODEL, useThinkingLow: false },
-            { model: DEEP_GEMINI_MODEL, useThinkingLow: true },
-          ];
-
-    const primaryDaily = this.isDailyExhausted(preferred[0].model, now);
-    const secondaryDaily = this.isDailyExhausted(preferred[1].model, now);
-
-    // If one model has hit its daily Free Tier cap and the other has not,
-    // stick strictly to the available model with transient retry instead of calling the capped model.
-    if (primaryDaily && !secondaryDaily) {
-      return [preferred[1], preferred[1]];
+  isUnavailable(model: string, now = Date.now()): boolean {
+    const until = this.unavailableUntil.get(model);
+    if (!until) return false;
+    if (until <= now) {
+      this.unavailableUntil.delete(model);
+      return false;
     }
-    if (!primaryDaily && secondaryDaily) {
-      return [preferred[0], preferred[0]];
+    return true;
+  }
+
+  selectOrder(
+    profile: ModelProfile,
+    now = Date.now(),
+    explicitChain?: string[]
+  ): Array<{ model: string; useThinkingLow: boolean }> {
+    const chain = explicitChain && explicitChain.length > 0 ? explicitChain : getModelChain(profile);
+    const toAttempt = (model: string) => ({
+      model,
+      useThinkingLow: model === DEEP_GEMINI_MODEL || model.includes('pro'),
+    });
+
+    const healthy: string[] = [];
+    const degraded: string[] = [];
+    for (const model of chain) {
+      if (this.isUnavailable(model, now) || this.isDailyExhausted(model, now)) {
+        continue;
+      }
+      if (this.isDegraded(model, now)) {
+        degraded.push(model);
+      } else {
+        healthy.push(model);
+      }
     }
 
-    const primaryDegraded = this.isDegraded(preferred[0].model, now);
-    const secondaryDegraded = this.isDegraded(preferred[1].model, now);
-    if (primaryDegraded && !secondaryDegraded) {
-      return [preferred[1], preferred[0]];
+    const ordered = [...healthy, ...degraded];
+    if (ordered.length === 0) {
+      // Every model is temporarily locked out; still try the first non-unavailable model once
+      const fallback = chain.find((m) => !this.isUnavailable(m, now)) ?? chain[0];
+      return [toAttempt(fallback)];
     }
-    return preferred;
+
+    // If only 1 model remains available (e.g. other models hit daily cap), allow 1 quick transient retry
+    if (ordered.length === 1) {
+      return [toAttempt(ordered[0]), toAttempt(ordered[0])];
+    }
+
+    return ordered.map(toAttempt);
   }
 }
 
@@ -400,6 +468,19 @@ export function classifyAiError(err: unknown): AiServiceError {
   }
 
   if (
+    statusHint === 404 ||
+    lower.includes('404') ||
+    (lower.includes('model') && (lower.includes('not found') || lower.includes('is not supported')))
+  ) {
+    return new AiServiceError(
+      'The selected AI model is currently unavailable; switching to a fallback model.',
+      503,
+      'MODEL_UNAVAILABLE',
+      true
+    );
+  }
+
+  if (
     statusHint === 429 ||
     lower.includes('429') ||
     lower.includes('resource_exhausted') ||
@@ -494,6 +575,14 @@ export interface GenerateOptions {
   responseSchema: Record<string, unknown>;
   profile?: ModelProfile;
   timeoutMs?: number;
+  validate?: (parsed: Record<string, unknown>) => boolean;
+  client?: {
+    models: {
+      generateContent: (args: Record<string, unknown>) => Promise<{ text?: string }>;
+      generateContentStream: (args: Record<string, unknown>) => Promise<AsyncIterable<{ text?: string }>>;
+    };
+  };
+  tracker?: ModelHealthTracker;
 }
 
 export interface GenerateResult<T> {
@@ -502,13 +591,55 @@ export interface GenerateResult<T> {
   geminiMs: number;
 }
 
+function computeRetryBackoffMs(
+  attemptIndex: number,
+  code: AiErrorCode,
+  retryDelaySec?: number
+): number {
+  if (code === 'MODEL_UNAVAILABLE' || code === 'INVALID_AI_RESPONSE') {
+    return 150;
+  }
+  if (typeof retryDelaySec === 'number' && Number.isFinite(retryDelaySec) && retryDelaySec > 0 && retryDelaySec <= 5) {
+    return Math.round(retryDelaySec * 1000);
+  }
+  const base = Math.min(1800, 350 * Math.pow(2, attemptIndex));
+  const jitter = Math.floor(Math.random() * 180);
+  return base + jitter;
+}
+
+function recordModelFailure(
+  tracker: ModelHealthTracker,
+  model: string,
+  classified: AiServiceError,
+  rawErr: unknown
+): { retryDelaySec?: number } {
+  if (classified.code === 'MODEL_UNAVAILABLE') {
+    tracker.markUnavailable(model);
+    return {};
+  }
+  if (classified.code === 'QUOTA_EXCEEDED') {
+    const dailyInfo = detectDailyQuotaInfo(rawErr);
+    if (dailyInfo.isDailyQuota) {
+      tracker.markDailyQuotaExhausted(model, dailyInfo.retryDelaySec);
+    } else {
+      tracker.markDegraded(model, Date.now(), dailyInfo.retryDelaySec);
+    }
+    return { retryDelaySec: dailyInfo.retryDelaySec };
+  }
+  if (classified.code === 'SERVICE_OVERLOADED' || classified.code === 'TIMEOUT') {
+    tracker.markDegraded(model);
+  }
+  return {};
+}
+
 export async function generateStructuredJson<T extends Record<string, unknown>>(
   options: GenerateOptions
 ): Promise<GenerateResult<T>> {
-  const ai = getGeminiClient();
+  const ai = options.client ?? getGeminiClient();
+  const tracker = options.tracker ?? modelHealthTracker;
   const profile = options.profile ?? 'fast';
   const timeoutMs = options.timeoutMs ?? (profile === 'deep' ? 28_000 : 18_000);
-  const attempts = modelHealthTracker.selectOrder(profile);
+  const attempts = tracker.selectOrder(profile);
 
   let lastError: AiServiceError | null = null;
   let firstTransientOverload: AiServiceError | null = null;
@@ -537,7 +668,16 @@ export async function generateStructuredJson<T extends Record<string, unknown>>(
       totalGeminiMs += elapsed;
 
       const parsed = extractAndParseJsonObject(response.text ?? '');
-      modelHealthTracker.markHealthy(model);
+      if (options.validate && !options.validate(parsed)) {
+        throw new AiServiceError(
+          'The AI model returned an incomplete structured payload. Retrying with fallback.',
+          502,
+          'INVALID_AI_RESPONSE',
+          true
+        );
+      }
+
+      tracker.markHealthy(model);
       return {
         data: parsed as T,
         model,
@@ -548,25 +688,16 @@ export async function generateStructuredJson<T extends Record<string, unknown>>(
       const classified = classifyAiError(err);
       lastError = classified;
 
-      if (classified.code === 'QUOTA_EXCEEDED') {
-        const dailyInfo = detectDailyQuotaInfo(err);
-        if (dailyInfo.isDailyQuota) {
-          modelHealthTracker.markDailyQuotaExhausted(model, dailyInfo.retryDelaySec);
-        } else {
-          modelHealthTracker.markDegraded(model);
-        }
-      } else if (classified.code === 'SERVICE_OVERLOADED') {
-        if (!firstTransientOverload) {
-          firstTransientOverload = classified;
-        }
-        modelHealthTracker.markDegraded(model);
+      const { retryDelaySec } = recordModelFailure(tracker, model, classified, err);
+      if (classified.code === 'SERVICE_OVERLOADED' && !firstTransientOverload) {
+        firstTransientOverload = classified;
       }
 
       if (!classified.retryable || i === attempts.length - 1) {
         break;
       }
 
-      const backoffMs = Math.min(1000, 450 * (i + 1));
+      const backoffMs = computeRetryBackoffMs(i, classified.code, retryDelaySec);
       await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
   }
@@ -585,10 +716,11 @@ export interface StreamGenerateOptions extends GenerateOptions {
 export async function streamStructuredJson<T extends Record<string, unknown>>(
   options: StreamGenerateOptions
 ): Promise<GenerateResult<T>> {
-  const ai = getGeminiClient();
+  const ai = options.client ?? getGeminiClient();
+  const tracker = options.tracker ?? modelHealthTracker;
   const profile = options.profile ?? 'fast';
   const timeoutMs = options.timeoutMs ?? (profile === 'deep' ? 32_000 : 22_000);
-  const attempts = modelHealthTracker.selectOrder(profile);
+  const attempts = tracker.selectOrder(profile);
 
   let lastError: AiServiceError | null = null;
   let firstTransientOverload: AiServiceError | null = null;
@@ -601,6 +733,7 @@ export async function streamStructuredJson<T extends Record<string, unknown>>(
     let lastPreview = '';
 
     try {
+      const deadline = Date.now() + timeoutMs;
       const stream = await withTimeout(
         ai.models.generateContentStream({
           model,
@@ -616,12 +749,15 @@ export async function streamStructuredJson<T extends Record<string, unknown>>(
         `Gemini stream ${model}`
       );
 
-      const deadline = Date.now() + timeoutMs;
-      for await (const chunk of stream) {
-        if (Date.now() > deadline) {
+      const iterator = stream[Symbol.asyncIterator]();
+      while (true) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
           throw new AiServiceError(`Gemini stream ${model} timed out.`, 504, 'TIMEOUT', true);
         }
-        const piece = chunk.text ?? '';
+        const nextResult = await withTimeout(iterator.next(), remainingMs, `Gemini stream ${model}`);
+        if (nextResult.done) break;
+        const piece = nextResult.value?.text ?? '';
         if (!piece) continue;
         accumulated += piece;
         const preview = extractReadableStreamPreview(accumulated);
@@ -633,7 +769,16 @@ export async function streamStructuredJson<T extends Record<string, unknown>>(
 
       totalGeminiMs += Date.now() - t0;
       const parsed = extractAndParseJsonObject(accumulated);
-      modelHealthTracker.markHealthy(model);
+      if (options.validate && !options.validate(parsed)) {
+        throw new AiServiceError(
+          'The AI stream returned an incomplete structured payload. Retrying with fallback.',
+          502,
+          'INVALID_AI_RESPONSE',
+          true
+        );
+      }
+
+      tracker.markHealthy(model);
       return {
         data: parsed as T,
         model,
@@ -644,25 +789,16 @@ export async function streamStructuredJson<T extends Record<string, unknown>>(
       const classified = classifyAiError(err);
       lastError = classified;
 
-      if (classified.code === 'QUOTA_EXCEEDED') {
-        const dailyInfo = detectDailyQuotaInfo(err);
-        if (dailyInfo.isDailyQuota) {
-          modelHealthTracker.markDailyQuotaExhausted(model, dailyInfo.retryDelaySec);
-        } else {
-          modelHealthTracker.markDegraded(model);
-        }
-      } else if (classified.code === 'SERVICE_OVERLOADED') {
-        if (!firstTransientOverload) {
-          firstTransientOverload = classified;
-        }
-        modelHealthTracker.markDegraded(model);
+      const { retryDelaySec } = recordModelFailure(tracker, model, classified, err);
+      if (classified.code === 'SERVICE_OVERLOADED' && !firstTransientOverload) {
+        firstTransientOverload = classified;
       }
 
       if (!classified.retryable || i === attempts.length - 1) {
         break;
       }
 
-      const backoffMs = Math.min(1000, 450 * (i + 1));
+      const backoffMs = computeRetryBackoffMs(i, classified.code, retryDelaySec);
       await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
   }

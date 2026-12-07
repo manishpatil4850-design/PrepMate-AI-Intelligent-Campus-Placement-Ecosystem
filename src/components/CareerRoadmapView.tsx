@@ -50,6 +50,16 @@ export function CareerRoadmapView() {
     }
   }, [roadmap?.id]);
 
+  useEffect(() => {
+    if (roadmap || !profile) return;
+    setTargetCareer(profile.targetRole || 'Full Stack Developer');
+    setExperienceLevel(profile.experienceLevel || 'Intermediate');
+    setHoursPerDay(profile.dailyStudyHours || 2.5);
+    if (profile.skills.length > 0) {
+      setSkillsInput(profile.skills.join(', '));
+    }
+  }, [profile, roadmap]);
+
   async function executeGenerate() {
     setError(null);
     setGenerating(true);

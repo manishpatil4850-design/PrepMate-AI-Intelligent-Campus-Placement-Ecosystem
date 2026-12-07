@@ -58,6 +58,10 @@ export function MockInterviewerView() {
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answerText, setAnswerText] = useState('');
   const [currentFeedback, setCurrentFeedback] = useState<InterviewAnswerFeedback | null>(null);
+  const [followUpAnswer, setFollowUpAnswer] = useState('');
+  const [followUpFeedback, setFollowUpFeedback] = useState<InterviewAnswerFeedback | null>(null);
+  const [evaluatingFollowUp, setEvaluatingFollowUp] = useState(false);
+  const [followUpSeq, setFollowUpSeq] = useState(0);
   const [sessionTranscript, setSessionTranscript] = useState<InterviewAnswerFeedback[]>([]);
 
   // Loading & error
@@ -82,6 +86,7 @@ export function MockInterviewerView() {
         difficulty,
         interviewType,
         questionCount,
+        skills: profile?.skills?.slice(0, 12),
       });
       const generated = Array.isArray(response?.questions) ? response.questions : [];
       if (generated.length === 0) {
@@ -98,6 +103,9 @@ export function MockInterviewerView() {
       setCurrentIdx(0);
       setAnswerText('');
       setCurrentFeedback(null);
+      setFollowUpAnswer('');
+      setFollowUpFeedback(null);
+      setFollowUpSeq(0);
       setSessionTranscript([]);
       setStage('active');
       notify('success', `Generated ${generated.length} ${interviewType} questions.`);
@@ -142,10 +150,16 @@ export function MockInterviewerView() {
         feedback: evaluation.feedback,
         suggestions: evaluation.suggestions,
         idealAnswerSummary: evaluation.idealAnswerSummary,
+        technicalWeaknesses: evaluation.technicalWeaknesses,
+        communicationWeaknesses: evaluation.communicationWeaknesses,
+        followUpQuestion: evaluation.followUpQuestion,
+        followUpFocus: evaluation.followUpFocus,
       };
 
       await recordInterviewAnswer(entry);
       setCurrentFeedback(entry);
+      setFollowUpAnswer('');
+      setFollowUpFeedback(null);
       setSessionTranscript((prev) => [...prev, entry]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not evaluate answer.';
@@ -156,12 +170,68 @@ export function MockInterviewerView() {
     }
   }
 
+  async function handleSubmitFollowUp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeSession || !currentFeedback?.followUpQuestion) return;
+    if (followUpAnswer.trim().length < 10) {
+      setError('Please write at least 10 characters for your follow-up response.');
+      return;
+    }
+
+    setError(null);
+    setEvaluatingFollowUp(true);
+    try {
+      const evaluation = await evaluateInterviewAnswerApi({
+        jobRole: activeSession.jobRole,
+        interviewType: activeSession.interviewType,
+        difficulty: activeSession.difficulty,
+        question: currentFeedback.followUpQuestion,
+        answer: followUpAnswer.trim(),
+        previousQuestion: currentFeedback.question,
+        previousAnswer: currentFeedback.answer,
+        isFollowUp: true,
+      });
+
+      const nextSeq = followUpSeq + 1;
+      const followUpIndex = Math.min(20, activeSession.totalQuestions + nextSeq - 1);
+      const entry: InterviewAnswerFeedback = {
+        interviewId: activeSession.id,
+        questionIndex: followUpIndex,
+        question: `[Follow-up] ${currentFeedback.followUpQuestion}`,
+        answer: followUpAnswer.trim(),
+        score: evaluation.score,
+        technicalScore: evaluation.technicalScore,
+        relevanceScore: evaluation.relevanceScore,
+        communicationScore: evaluation.communicationScore,
+        feedback: evaluation.feedback,
+        suggestions: evaluation.suggestions,
+        idealAnswerSummary: evaluation.idealAnswerSummary,
+        technicalWeaknesses: evaluation.technicalWeaknesses,
+        communicationWeaknesses: evaluation.communicationWeaknesses,
+        isFollowUp: true,
+      };
+
+      await recordInterviewAnswer(entry);
+      setFollowUpSeq(nextSeq);
+      setFollowUpFeedback(entry);
+      setSessionTranscript((prev) => [...prev, entry]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not evaluate follow-up answer.';
+      setError(msg);
+      notify('error', msg);
+    } finally {
+      setEvaluatingFollowUp(false);
+    }
+  }
+
   async function handleNextOrFinish() {
     if (!activeSession) return;
     if (currentIdx + 1 < questions.length) {
       setCurrentIdx((prev) => prev + 1);
       setAnswerText('');
       setCurrentFeedback(null);
+      setFollowUpAnswer('');
+      setFollowUpFeedback(null);
       setError(null);
       return;
     }
@@ -173,7 +243,7 @@ export function MockInterviewerView() {
         jobRole: activeSession.jobRole,
         interviewType: activeSession.interviewType,
         difficulty: activeSession.difficulty,
-        qaList: sessionTranscript.map((t) => ({
+        qaList: sessionTranscript.slice(0, 10).map((t) => ({
           question: t.question.slice(0, 220),
           answer: t.answer.slice(0, 280),
           score: t.score,
@@ -184,15 +254,16 @@ export function MockInterviewerView() {
         })),
       });
 
+      const mainAnsweredCount = sessionTranscript.filter((t) => !t.isFollowUp).length;
       await completeMockInterview(activeSession.id, {
-        answeredCount: sessionTranscript.length,
+        answeredCount: Math.min(activeSession.totalQuestions, mainAnsweredCount),
         ...report,
       });
 
       const completedRecord: MockInterviewRecord = {
         ...activeSession,
         status: 'completed',
-        answeredCount: sessionTranscript.length,
+        answeredCount: Math.min(activeSession.totalQuestions, mainAnsweredCount),
         ...report,
       };
       setReportRecord(completedRecord);
@@ -586,6 +657,90 @@ export function MockInterviewerView() {
                   <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                     {currentFeedback.idealAnswerSummary}
                   </p>
+                </div>
+              )}
+
+              {((currentFeedback.technicalWeaknesses?.length ?? 0) > 0 ||
+                (currentFeedback.communicationWeaknesses?.length ?? 0) > 0) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(currentFeedback.technicalWeaknesses?.length ?? 0) > 0 && (
+                    <div className="rounded-lg border border-rose-200/80 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 p-3">
+                      <h3 className="text-xs font-semibold text-rose-800 dark:text-rose-300">
+                        Technical Gaps Detected
+                      </h3>
+                      <ul className="mt-1.5 space-y-1 list-disc list-inside text-xs text-rose-700 dark:text-rose-200/90">
+                        {currentFeedback.technicalWeaknesses?.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {(currentFeedback.communicationWeaknesses?.length ?? 0) > 0 && (
+                    <div className="rounded-lg border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20 p-3">
+                      <h3 className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                        Communication Gaps Detected
+                      </h3>
+                      <ul className="mt-1.5 space-y-1 list-disc list-inside text-xs text-amber-800 dark:text-amber-200/90">
+                        {currentFeedback.communicationWeaknesses?.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Interactive Probing Follow-Up Question */}
+              {currentFeedback.followUpQuestion && (
+                <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      AI Probing Follow-Up {currentFeedback.followUpFocus ? `· ${currentFeedback.followUpFocus}` : ''}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Optional deep-dive
+                    </span>
+                  </div>
+                  <p className="text-sm font-medium text-slate-900 dark:text-white leading-snug">
+                    {currentFeedback.followUpQuestion}
+                  </p>
+
+                  {!followUpFeedback ? (
+                    <form onSubmit={handleSubmitFollowUp} className="space-y-3">
+                      <textarea
+                        rows={3}
+                        value={followUpAnswer}
+                        onChange={(e) => setFollowUpAnswer(e.target.value)}
+                        placeholder="Respond to the interviewer's follow-up probe..."
+                        className="w-full rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-[#0B1120] px-3.5 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={evaluatingFollowUp}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                        >
+                          {evaluatingFollowUp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                          {evaluatingFollowUp ? 'Evaluating Follow-Up...' : 'Submit Follow-Up Answer'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3.5 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          Follow-Up Evaluation
+                        </span>
+                        <span className="font-mono font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                          {followUpFeedback.score}/100
+                        </span>
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                        {followUpFeedback.feedback}
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 

@@ -92,9 +92,17 @@ test('Mock Interview API validators reject missing questions and normalize parti
   const evaluation = validateEvaluateAnswerResponse({
     score: 82,
     suggestions: undefined,
+    technicalWeaknesses: ['Missed cache invalidation strategy'],
+    communicationWeaknesses: ['Use STAR metrics'],
+    followUpQuestion: 'How would you handle cache stampedes under load?',
+    followUpFocus: 'System Trade-offs',
   });
   assert.equal(evaluation.score, 82);
   assert.deepEqual(evaluation.suggestions, []);
+  assert.deepEqual(evaluation.technicalWeaknesses, ['Missed cache invalidation strategy']);
+  assert.deepEqual(evaluation.communicationWeaknesses, ['Use STAR metrics']);
+  assert.equal(evaluation.followUpQuestion, 'How would you handle cache stampedes under load?');
+  assert.equal(evaluation.followUpFocus, 'System Trade-offs');
   assert.ok(evaluation.feedback.length > 0);
 
   const report = validateInterviewReportResponse({

@@ -58,17 +58,19 @@ export function AptitudeView() {
   const [aiExplanations, setAiExplanations] = useState<Record<string, AptitudeExplainApiResult>>({});
   const [explainingId, setExplainingId] = useState<string | null>(null);
 
-  // Countdown timer when running
+  // Countdown timer when running (interval created once per test run)
   useEffect(() => {
     if (stage !== 'running') return;
-    if (remainingSeconds <= 0) {
-      void handleSubmitTest();
-      return;
-    }
     const timer = window.setInterval(() => {
-      setRemainingSeconds((prev) => Math.max(0, prev - 1));
+      setRemainingSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(timer);
+  }, [stage]);
+
+  useEffect(() => {
+    if (stage === 'running' && remainingSeconds === 0) {
+      void handleSubmitTest();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage, remainingSeconds]);
 
@@ -83,22 +85,26 @@ export function AptitudeView() {
   }
 
   async function handleSubmitTest() {
-    const graded = gradeAptitudeAttempt(activeQuestions, answers);
-    const timeSpentSeconds = Math.max(1, TEST_DURATION_SECONDS - remainingSeconds);
-    await saveAptitudeResult({
-      category: selectedCategory,
-      scorePercent: graded.scorePercent,
-      correctCount: graded.correctCount,
-      totalQuestions: graded.totalQuestions,
-      timeSpentSeconds,
-    });
-    setLastResult({
-      category: selectedCategory,
-      ...graded,
-      timeSpentSeconds,
-    });
-    setStage('review');
-    notify('success', `${selectedCategory} test submitted — Score: ${graded.scorePercent}%.`);
+    try {
+      const graded = gradeAptitudeAttempt(activeQuestions, answers);
+      const timeSpentSeconds = Math.max(1, TEST_DURATION_SECONDS - remainingSeconds);
+      await saveAptitudeResult({
+        category: selectedCategory,
+        scorePercent: graded.scorePercent,
+        correctCount: graded.correctCount,
+        totalQuestions: graded.totalQuestions,
+        timeSpentSeconds,
+      });
+      setLastResult({
+        category: selectedCategory,
+        ...graded,
+        timeSpentSeconds,
+      });
+      setStage('review');
+      notify('success', `${selectedCategory} test submitted — Score: ${graded.scorePercent}%.`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to save aptitude result.');
+    }
   }
 
   async function handleAskAiExplanation(q: AptitudeQuestion) {

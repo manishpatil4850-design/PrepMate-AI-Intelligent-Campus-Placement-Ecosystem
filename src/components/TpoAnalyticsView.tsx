@@ -71,6 +71,7 @@ export function TpoAnalyticsView() {
     tpoCohortLoading,
     syncOwnCohortMetric,
     refreshTpoCohortMetrics,
+    notify,
     theme,
   } = useApp();
 
@@ -114,6 +115,8 @@ export function TpoAnalyticsView() {
     setSyncingOwn(true);
     try {
       await syncOwnCohortMetric();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not sync anonymized metrics.');
     } finally {
       setSyncingOwn(false);
     }

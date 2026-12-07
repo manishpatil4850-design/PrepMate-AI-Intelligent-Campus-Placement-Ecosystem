@@ -31,8 +31,9 @@ export interface StreamProgressUpdate {
 const DEFAULT_FAST_TIMEOUT_MS = 28_000;
 const DEFAULT_STREAM_TIMEOUT_MS = 48_000;
 
-// In-flight deduplication map to prevent accidental duplicate Gemini calls from double-clicks
+// In-flight deduplication maps to prevent accidental duplicate Gemini calls from double-clicks
 const inFlightRequests = new Map<string, Promise<Record<string, unknown>>>();
+const inFlightStreams = new Map<string, Promise<Record<string, unknown>>>();
 
 async function fetchWithTimeout(
   url: string,
@@ -113,104 +114,120 @@ async function postAiStream(
   onProgress?: (update: StreamProgressUpdate) => void,
   timeoutMs = DEFAULT_STREAM_TIMEOUT_MS
 ): Promise<Record<string, unknown>> {
-  const streamUrl = url.includes('?') ? `${url}&stream=1` : `${url}?stream=1`;
-  const response = await fetchWithTimeout(
-    streamUrl,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream, application/json',
+  const serialized = JSON.stringify(body);
+  const dedupeKey = `${url}::stream::${serialized}`;
+  const existing = inFlightStreams.get(dedupeKey);
+  if (existing) {
+    return existing;
+  }
+
+  const streamPromise = (async () => {
+    const streamUrl = url.includes('?') ? `${url}&stream=1` : `${url}?stream=1`;
+    const response = await fetchWithTimeout(
+      streamUrl,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/json',
+        },
+        body: serialized,
       },
-      body: JSON.stringify(body),
-    },
-    timeoutMs
-  );
+      timeoutMs
+    );
 
-  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
 
-  // If the server returned standard JSON (e.g. 400 validation error or non-SSE response), handle cleanly
-  if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
-    return parseJsonResponse(response, 'Could not connect to the PrepMate AI server.');
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let currentStage = 'Generating AI insights...';
-  let currentProgress = 10;
-  let currentPreview = '';
-  let finalResult: Record<string, unknown> | null = null;
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const { events, remainder } = consumeSseBuffer(buffer);
-      buffer = remainder;
-
-      for (const evt of events) {
-        let payload: unknown = null;
-        try {
-          payload = JSON.parse(evt.data);
-        } catch {
-          continue;
-        }
-
-        if (evt.event === 'stage' && isPlainObject(payload)) {
-          if (typeof payload.stage === 'string' && payload.stage.trim()) {
-            currentStage = payload.stage.trim();
-          }
-          if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
-            currentProgress = Math.max(currentProgress, Math.min(100, Math.round(payload.progress)));
-          }
-          onProgress?.({ stage: currentStage, progress: currentProgress, previewText: currentPreview });
-        } else if (evt.event === 'preview' && isPlainObject(payload)) {
-          if (typeof payload.text === 'string' && payload.text.trim()) {
-            currentPreview = payload.text.trim();
-          }
-          if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
-            currentProgress = Math.max(currentProgress, Math.min(96, Math.round(payload.progress)));
-          }
-          onProgress?.({ stage: currentStage, progress: currentProgress, previewText: currentPreview });
-        } else if (evt.event === 'result' && isPlainObject(payload)) {
-          finalResult = payload;
-        } else if (evt.event === 'error' && isPlainObject(payload)) {
-          const errMsg =
-            typeof payload.error === 'string' && payload.error.trim()
-              ? payload.error.trim()
-              : 'AI generation failed. Please retry.';
-          throw new Error(errMsg);
-        }
-      }
+    // If the server returned standard JSON (e.g. 400 validation error or non-SSE response), handle cleanly
+    if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+      return parseJsonResponse(response, 'Could not connect to the PrepMate AI server.');
     }
 
-    // Flush any final buffered frame
-    if (buffer.trim()) {
-      const { events } = consumeSseBuffer(`${buffer}\n\n`);
-      for (const evt of events) {
-        try {
-          const payload: unknown = JSON.parse(evt.data);
-          if (evt.event === 'result' && isPlainObject(payload)) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let currentStage = 'Generating AI insights...';
+    let currentProgress = 10;
+    let currentPreview = '';
+    let finalResult: Record<string, unknown> | null = null;
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const { events, remainder } = consumeSseBuffer(buffer);
+        buffer = remainder;
+
+        for (const evt of events) {
+          let payload: unknown = null;
+          try {
+            payload = JSON.parse(evt.data);
+          } catch {
+            continue;
+          }
+
+          if (evt.event === 'stage' && isPlainObject(payload)) {
+            if (typeof payload.stage === 'string' && payload.stage.trim()) {
+              currentStage = payload.stage.trim();
+            }
+            if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
+              currentProgress = Math.max(currentProgress, Math.min(100, Math.round(payload.progress)));
+            }
+            onProgress?.({ stage: currentStage, progress: currentProgress, previewText: currentPreview });
+          } else if (evt.event === 'preview' && isPlainObject(payload)) {
+            if (typeof payload.text === 'string' && payload.text.trim()) {
+              currentPreview = payload.text.trim();
+            }
+            if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
+              currentProgress = Math.max(currentProgress, Math.min(96, Math.round(payload.progress)));
+            }
+            onProgress?.({ stage: currentStage, progress: currentProgress, previewText: currentPreview });
+          } else if (evt.event === 'result' && isPlainObject(payload)) {
             finalResult = payload;
-          } else if (evt.event === 'error' && isPlainObject(payload) && typeof payload.error === 'string') {
-            throw new Error(payload.error);
+          } else if (evt.event === 'error' && isPlainObject(payload)) {
+            const errMsg =
+              typeof payload.error === 'string' && payload.error.trim()
+                ? payload.error.trim()
+                : 'AI generation failed. Please retry.';
+            throw new Error(errMsg);
           }
-        } catch (err) {
-          if (err instanceof Error && evt.event === 'error') throw err;
         }
       }
+
+      // Flush any final buffered frame
+      if (buffer.trim()) {
+        const { events } = consumeSseBuffer(`${buffer}\n\n`);
+        for (const evt of events) {
+          try {
+            const payload: unknown = JSON.parse(evt.data);
+            if (evt.event === 'result' && isPlainObject(payload)) {
+              finalResult = payload;
+            } else if (evt.event === 'error' && isPlainObject(payload) && typeof payload.error === 'string') {
+              throw new Error(payload.error);
+            }
+          } catch (err) {
+            if (err instanceof Error && evt.event === 'error') throw err;
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
     }
+
+    if (!finalResult) {
+      throw new Error('The AI stream ended before returning a complete response. Please retry.');
+    }
+
+    return finalResult;
+  })();
+
+  inFlightStreams.set(dedupeKey, streamPromise);
+  try {
+    return await streamPromise;
   } finally {
-    reader.releaseLock();
+    inFlightStreams.delete(dedupeKey);
   }
-
-  if (!finalResult) {
-    throw new Error('The AI stream ended before returning a complete response. Please retry.');
-  }
-
-  return finalResult;
 }
 
 export async function extractResumeFile(file: File): Promise<{
@@ -250,11 +267,17 @@ export interface ResumeAnalysisApiResult {
 export async function analyzeResumeApi(
   resumeText: string,
   targetRole: string,
-  onProgress?: (update: StreamProgressUpdate) => void
+  onProgress?: (update: StreamProgressUpdate) => void,
+  jobDescription?: string
 ): Promise<ResumeAnalysisApiResult> {
+  const payload = {
+    resumeText,
+    targetRole,
+    ...(jobDescription?.trim() ? { jobDescription: jobDescription.trim() } : {}),
+  };
   const raw = onProgress
-    ? await postAiStream('/api/ai/resume-analyze', { resumeText, targetRole }, onProgress)
-    : await postJson('/api/ai/resume-analyze', { resumeText, targetRole }, DEFAULT_STREAM_TIMEOUT_MS);
+    ? await postAiStream('/api/ai/resume-analyze', payload, onProgress)
+    : await postJson('/api/ai/resume-analyze', payload, DEFAULT_STREAM_TIMEOUT_MS);
   return validateResumeAnalysisResponse(raw);
 }
 
@@ -263,6 +286,7 @@ export async function generateInterviewQuestionsApi(params: {
   difficulty: 'Easy' | 'Medium' | 'Hard';
   interviewType: 'Technical' | 'HR' | 'DSA' | 'Role-Based';
   questionCount: number;
+  skills?: string[];
 }): Promise<{ questions: InterviewQuestionItem[] }> {
   const raw = await postJson('/api/ai/interview/questions', params);
   return validateInterviewQuestionsResponse(raw, params.interviewType);
@@ -276,6 +300,10 @@ export interface EvaluateAnswerApiResult {
   feedback: string;
   suggestions: string[];
   idealAnswerSummary: string;
+  technicalWeaknesses: string[];
+  communicationWeaknesses: string[];
+  followUpQuestion: string;
+  followUpFocus: string;
 }
 
 export async function evaluateInterviewAnswerApi(params: {
@@ -284,6 +312,9 @@ export async function evaluateInterviewAnswerApi(params: {
   difficulty: string;
   question: string;
   answer: string;
+  previousQuestion?: string;
+  previousAnswer?: string;
+  isFollowUp?: boolean;
 }): Promise<EvaluateAnswerApiResult> {
   const raw = await postJson('/api/ai/interview/evaluate', params);
   return validateEvaluateAnswerResponse(raw);

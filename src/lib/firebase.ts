@@ -43,8 +43,10 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const code = (error as { code?: string })?.code ?? '';
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -61,7 +63,14 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+
+  if (code === 'permission-denied' || rawMessage.toLowerCase().includes('missing or insufficient permissions')) {
+    throw new Error('Permission denied for this cloud operation. Ensure your account is verified and signed in.');
+  }
+  if (code === 'unavailable' || rawMessage.toLowerCase().includes('offline')) {
+    throw new Error('Cloud Firestore is temporarily unreachable. Check your internet connection and retry.');
+  }
+  throw new Error(rawMessage || 'Unable to sync changes with Cloud Firestore. Please retry.');
 }
 
 export function formatAuthError(err: unknown): string {

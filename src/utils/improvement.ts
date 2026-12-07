@@ -442,3 +442,108 @@ export function buildAnonymizedStudentCode(branch: string, gradYear: number, use
   const suffix = String(1000 + Math.abs(hash)).slice(-4);
   return `${deptPrefix}-${yr}-${suffix}`;
 }
+
+export interface NextLearningActivity {
+  id: string;
+  priority: 'Critical' | 'High' | 'Moderate';
+  category: string;
+  title: string;
+  rationale: string;
+  expectedImpact: string;
+  targetNav: NavSection;
+}
+
+/**
+ * Deterministically recommends the highest-leverage next learning activities
+ * strictly from actual assessment results, configured weights, skill gaps,
+ * and adaptive misunderstood topics (never fabricating scores).
+ */
+export function recommendNextLearningActivities(params: {
+  readiness: ReadinessEvaluation;
+  gapReport?: SkillGapReport | null;
+  misunderstoodTopics?: Array<{ topic: string; missCount: number }>;
+  hasRoadmap?: boolean;
+}): NextLearningActivity[] {
+  const categories = Array.isArray(params?.readiness?.categories) ? params.readiness.categories : [];
+  const gapReport = params?.gapReport ?? null;
+  const misunderstood = Array.isArray(params?.misunderstoodTopics) ? params.misunderstoodTopics : [];
+  const activities: Array<NextLearningActivity & { _rankScore: number }> = [];
+
+  for (const cat of categories) {
+    if (cat.status === 'incomplete' || cat.score === null) {
+      const priority: NextLearningActivity['priority'] = cat.weight >= 20 ? 'Critical' : 'High';
+      activities.push({
+        id: `unlock_${cat.key}`,
+        priority,
+        category: cat.label,
+        title: `Complete your baseline ${cat.label} assessment`,
+        rationale: `${cat.label} carries ${cat.weight}% of your placement rubric and has no recorded data yet.`,
+        expectedImpact: `Unlocks ${cat.weight}% rubric visibility`,
+        targetNav: CATEGORY_NAV_MAP[cat.key],
+        _rankScore: 1000 + cat.weight * 5,
+      });
+    } else if (cat.score < 78) {
+      const gap = 80 - cat.score;
+      const weightedPotential = Math.round((gap * cat.weight) / 100);
+      const priority: NextLearningActivity['priority'] =
+        cat.score < 55 ? 'Critical' : cat.score < 68 ? 'High' : 'Moderate';
+      activities.push({
+        id: `boost_${cat.key}`,
+        priority,
+        category: cat.label,
+        title: `Raise ${cat.label} from ${cat.score}/100 toward 80+`,
+        rationale: CATEGORY_ACTION_MAP[cat.key],
+        expectedImpact:
+          weightedPotential > 0
+            ? `Up to +${weightedPotential} overall readiness pts`
+            : 'Strengthens placement readiness',
+        targetNav: CATEGORY_NAV_MAP[cat.key],
+        _rankScore: 500 + gap * (cat.weight / 10),
+      });
+    }
+  }
+
+  if (misunderstood.length > 0) {
+    const topTopics = misunderstood.slice(0, 3).map((t) => `${t.topic} (${t.missCount}x)`).join(', ');
+    activities.push({
+      id: 'remediate_adaptive_topics',
+      priority: misunderstood[0].missCount >= 2 ? 'Critical' : 'High',
+      category: 'Adaptive Remediation',
+      title: `Drill repeatedly missed concepts: ${misunderstood[0].topic}`,
+      rationale: `Adaptive sessions flagged recurring mistakes in ${topTopics}. Focused reinforcement prevents repeat interview misses.`,
+      expectedImpact: 'Improves conceptual accuracy',
+      targetNav: 'adaptive',
+      _rankScore: 780 + misunderstood[0].missCount * 25,
+    });
+  }
+
+  if (gapReport && gapReport.missingSkills.length > 0) {
+    const topMissing = gapReport.missingSkills.slice(0, 3).join(', ');
+    activities.push({
+      id: 'close_role_skill_gaps',
+      priority: gapReport.skillMatchPercent < 55 ? 'High' : 'Moderate',
+      category: 'Role Skill Alignment',
+      title: `Close missing skills for ${gapReport.targetRole}`,
+      rationale: `Missing role keywords (${topMissing}) lower ATS match (${gapReport.skillMatchPercent}% aligned).`,
+      expectedImpact: `${gapReport.missingSkills.length} role skill gap(s)`,
+      targetNav: 'gap',
+      _rankScore: 620 + gapReport.missingSkills.length * 10,
+    });
+  }
+
+  if (params.hasRoadmap === false) {
+    activities.push({
+      id: 'generate_career_roadmap',
+      priority: 'Moderate',
+      category: 'Study Structure',
+      title: 'Generate your 6-phase weekly study roadmap',
+      rationale: 'Organize daily study targets and portfolio milestones aligned with your target role.',
+      expectedImpact: 'Structured weekly cadence',
+      targetNav: 'roadmap',
+      _rankScore: 300,
+    });
+  }
+
+  activities.sort((a, b) => b._rankScore - a._rankScore);
+  return activities.slice(0, 5).map(({ _rankScore: _ignored, ...rest }) => rest);
+}

@@ -72,6 +72,11 @@ export interface InterviewAnswerFeedback {
   feedback: string;
   suggestions: string[];
   idealAnswerSummary?: string;
+  technicalWeaknesses?: string[];
+  communicationWeaknesses?: string[];
+  followUpQuestion?: string;
+  followUpFocus?: string;
+  isFollowUp?: boolean;
   createdAtIso?: string;
 }
 

@@ -227,6 +227,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   });
   const themeRef = useRef<ThemeMode>(theme);
   themeRef.current = theme;
+  const userDocExistsRef = useRef(false);
+  const [emailVerifiedFlag, setEmailVerifiedFlag] = useState(false);
 
   // Domain state
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -288,6 +290,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      setEmailVerifiedFlag(Boolean(firebaseUser?.emailVerified));
+      userDocExistsRef.current = false;
       if (firebaseUser) {
         setIsDemoMode(false);
       }
@@ -296,7 +300,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, []);
 
-  const needsEmailVerification = Boolean(user && !user.emailVerified);
+  const needsEmailVerification = Boolean(user && !emailVerifiedFlag);
   const isAuthenticated = Boolean(user || isDemoMode);
   const isTpoAuthorized = user ? firebaseTpoAuthorized : isDemoMode && demoTpoAccess;
 
@@ -371,6 +375,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return;
 
         if (userSnap && userSnap.exists()) {
+          userDocExistsRef.current = true;
           const data = userSnap.data();
           setProfile(
             normalizeUserProfileDoc(uid, data, {
@@ -380,6 +385,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             })
           );
         } else {
+          userDocExistsRef.current = false;
           const defaultProfile: UserProfile = {
             userId: uid,
             name: (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Student').slice(0, 120),
@@ -403,6 +409,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
+              userDocExistsRef.current = true;
             } catch (err) {
               handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
             }
@@ -561,8 +568,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!auth.currentUser) return false;
     await reload(auth.currentUser);
     const verified = Boolean(auth.currentUser.emailVerified);
+    setEmailVerifiedFlag(verified);
     if (verified) {
-      setUser({ ...auth.currentUser });
+      setUser(auth.currentUser);
       notify('success', 'Email verified! Cloud Firestore sync is now enabled.');
     } else {
       notify('info', 'Email is still pending verification. Click the link in your inbox first.');
@@ -725,8 +733,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (user && user.emailVerified) {
         const userRef = doc(db, 'users', user.uid);
         try {
-          const snap = await getDoc(userRef);
-          if (snap.exists()) {
+          if (userDocExistsRef.current) {
             await updateDoc(userRef, {
               name: merged.name,
               college: merged.college,
@@ -750,6 +757,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+            userDocExistsRef.current = true;
           }
           if (merged.shareAnonymizedTpoMetrics === false) {
             await deleteDoc(doc(db, 'placement_cohort_metrics', user.uid)).catch(() => undefined);
@@ -923,10 +931,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             suggestions: record.suggestions,
             createdAt: serverTimestamp(),
           });
-          await updateDoc(doc(db, 'mock_interviews', record.interviewId), {
-            answeredCount: record.questionIndex + 1,
-            updatedAt: serverTimestamp(),
-          });
+          if (!feedback.isFollowUp) {
+            await updateDoc(doc(db, 'mock_interviews', record.interviewId), {
+              answeredCount: record.questionIndex + 1,
+              updatedAt: serverTimestamp(),
+            });
+          }
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, `interview_feedback/${feedbackId}`);
         }
@@ -936,11 +946,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         [record.interviewId]: [...(prev[record.interviewId] ?? []), record],
       }));
-      setInterviews((prev) =>
-        prev.map((i) =>
-          i.id === record.interviewId ? { ...i, answeredCount: record.questionIndex + 1 } : i
-        )
-      );
+      if (!feedback.isFollowUp) {
+        setInterviews((prev) =>
+          prev.map((i) =>
+            i.id === record.interviewId ? { ...i, answeredCount: record.questionIndex + 1 } : i
+          )
+        );
+      }
     },
     [user]
   );
@@ -959,8 +971,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         improvements: string[];
       }
     ) => {
+      const existingSession = interviews.find((i) => i.id === interviewId);
+      const maxQuestions = existingSession?.totalQuestions ?? 10;
       const normalizedReport = {
-        answeredCount: Math.max(0, Math.round(Number(report.answeredCount) || 0)),
+        answeredCount: Math.max(
+          0,
+          Math.min(maxQuestions, Math.round(Number(report.answeredCount) || 0))
+        ),
         overallScore: asClampedScore(report.overallScore, 0),
         technicalScore: asClampedScore(report.technicalScore, 0),
         relevanceScore: asClampedScore(report.relevanceScore, 0),
@@ -994,7 +1011,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         )
       );
     },
-    [user]
+    [user, interviews]
   );
 
   const loadFeedbackForInterview = useCallback(
@@ -1047,9 +1064,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       if (user && user.emailVerified) {
         const ref = doc(db, 'career_roadmaps', roadmapId);
+        const alreadyPersisted = Boolean(roadmap?.id && !roadmap.id.startsWith('demo_'));
         try {
-          const snap = await getDoc(ref);
-          if (snap.exists()) {
+          if (alreadyPersisted) {
             await updateDoc(ref, {
               targetCareer: record.targetCareer,
               experienceLevel: record.experienceLevel,
@@ -1098,6 +1115,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ? currentCompleted.filter((id) => id !== taskId)
         : [...currentCompleted, taskId].slice(0, 120);
 
+      const previousCompleted = roadmap.completedTaskIds;
       setRoadmap({ ...roadmap, completedTaskIds: nextCompleted });
 
       if (user && user.emailVerified) {
@@ -1107,11 +1125,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             updatedAt: serverTimestamp(),
           });
         } catch (err) {
+          setRoadmap({ ...roadmap, completedTaskIds: previousCompleted });
+          notify('error', err instanceof Error ? err.message : 'Could not save task completion.');
           handleFirestoreError(err, OperationType.UPDATE, `career_roadmaps/${roadmap.id}`);
         }
       }
     },
-    [roadmap, user]
+    [roadmap, user, notify]
   );
 
   const saveCodingProgress = useCallback(

@@ -76,6 +76,7 @@ export function DsaPracticeView() {
 
   async function handleSaveProgress(nextStatus?: 'unsolved' | 'attempted' | 'solved') {
     const finalStatus = nextStatus ?? status;
+    const prevStatus = status;
     setStatus(finalStatus);
     setSaving(true);
     try {
@@ -88,6 +89,9 @@ export function DsaPracticeView() {
         codeDraft,
       });
       notify('success', `Saved progress for "${activeProblem.title}" (${finalStatus}).`);
+    } catch (err) {
+      setStatus(prevStatus);
+      notify('error', err instanceof Error ? err.message : 'Failed to save DSA progress.');
     } finally {
       setSaving(false);
     }

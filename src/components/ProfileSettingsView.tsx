@@ -5,7 +5,7 @@ import { TARGET_ROLES } from '../data/curatedData';
 import type { UserProfile } from '../types';
 
 export function ProfileSettingsView() {
-  const { profile, saveProfile, syncOwnCohortMetric, theme, setTheme } = useApp();
+  const { profile, saveProfile, syncOwnCohortMetric, notify, theme, setTheme } = useApp();
 
   const [name, setName] = useState(profile?.name || '');
   const [college, setCollege] = useState(profile?.college || '');
@@ -414,6 +414,8 @@ export function ProfileSettingsView() {
                 setSyncingCohort(true);
                 try {
                   await syncOwnCohortMetric();
+                } catch (err) {
+                  notify('error', err instanceof Error ? err.message : 'Could not sync anonymized metrics.');
                 } finally {
                   setSyncingCohort(false);
                 }

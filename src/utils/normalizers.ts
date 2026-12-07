@@ -526,6 +526,10 @@ export function validateEvaluateAnswerResponse(raw: unknown) {
     ),
     suggestions: asStringArray(raw.suggestions, 8, 350),
     idealAnswerSummary: asString(raw.idealAnswerSummary, ''),
+    technicalWeaknesses: asStringArray(raw.technicalWeaknesses, 5, 220),
+    communicationWeaknesses: asStringArray(raw.communicationWeaknesses, 5, 220),
+    followUpQuestion: asString(raw.followUpQuestion, '').trim().slice(0, 500),
+    followUpFocus: asString(raw.followUpFocus, '').trim().slice(0, 80),
   };
 }
 

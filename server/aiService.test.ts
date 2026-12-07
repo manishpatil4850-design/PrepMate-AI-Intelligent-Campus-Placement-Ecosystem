@@ -11,6 +11,8 @@ import {
   detectDailyQuotaInfo,
   extractAndParseJsonObject,
   extractReadableStreamPreview,
+  generateStructuredJson,
+  streamStructuredJson,
 } from './aiService';
 
 describe('TtlCache', () => {
@@ -47,7 +49,11 @@ describe('ModelHealthTracker', () => {
     assert.equal(tracker.selectOrder('fast', 1000)[0].model, FAST_GEMINI_MODEL);
 
     tracker.markDegraded(DEEP_GEMINI_MODEL, 1000);
-    assert.equal(tracker.selectOrder('deep', 5000)[0].model, FAST_GEMINI_MODEL);
+    assert.notEqual(tracker.selectOrder('deep', 5000)[0].model, DEEP_GEMINI_MODEL);
+    assert.equal(
+      tracker.selectOrder('deep', 5000, [DEEP_GEMINI_MODEL, FAST_GEMINI_MODEL])[0].model,
+      FAST_GEMINI_MODEL
+    );
 
     // Cooldown expires after 30s
     assert.equal(tracker.selectOrder('deep', 32_000)[0].model, DEEP_GEMINI_MODEL);
@@ -57,13 +63,13 @@ describe('ModelHealthTracker', () => {
     const tracker = new ModelHealthTracker(30_000, 10 * 60 * 1000);
     tracker.markDailyQuotaExhausted(DEEP_GEMINI_MODEL, 59_431, 1_000);
 
-    const fastOrder = tracker.selectOrder('fast', 2_000);
+    const fastOrder = tracker.selectOrder('fast', 2_000, [FAST_GEMINI_MODEL, DEEP_GEMINI_MODEL]);
     assert.deepEqual(
       fastOrder.map((entry) => entry.model),
       [FAST_GEMINI_MODEL, FAST_GEMINI_MODEL]
     );
 
-    const deepOrder = tracker.selectOrder('deep', 2_000);
+    const deepOrder = tracker.selectOrder('deep', 2_000, [DEEP_GEMINI_MODEL, FAST_GEMINI_MODEL]);
     assert.deepEqual(
       deepOrder.map((entry) => entry.model),
       [FAST_GEMINI_MODEL, FAST_GEMINI_MODEL]
@@ -71,6 +77,16 @@ describe('ModelHealthTracker', () => {
 
     tracker.reset();
     assert.equal(tracker.selectOrder('deep', 2_000)[0].model, DEEP_GEMINI_MODEL);
+  });
+
+  it('skips unavailable (404) models cleanly across multi-model failover chains', () => {
+    const tracker = new ModelHealthTracker(30_000, 10 * 60 * 1000, 60 * 60 * 1000);
+    tracker.markUnavailable('gemini-4-hydrogen', 1000);
+    const order = tracker.selectOrder('deep', 2000, ['gemini-4-hydrogen', 'gemini-3.7-flash', 'gemini-2.5-flash']);
+    assert.deepEqual(
+      order.map((e) => e.model),
+      ['gemini-3.7-flash', 'gemini-2.5-flash']
+    );
   });
 });
 
@@ -146,5 +162,131 @@ describe('classifyAiError', () => {
     const timeout = classifyAiError(new Error('Request timed out after 20s'));
     assert.equal(timeout.status, 504);
     assert.equal(timeout.code, 'TIMEOUT');
+
+    const notFound = classifyAiError(new Error('404 models/gemini-x is not found'));
+    assert.equal(notFound.status, 503);
+    assert.equal(notFound.code, 'MODEL_UNAVAILABLE');
+    assert.equal(notFound.retryable, true);
+  });
+});
+
+describe('generateStructuredJson and streamStructuredJson failover', () => {
+  it('fails over across 429, 503, and invalid payload responses to a healthy model', async () => {
+    const tracker = new ModelHealthTracker(30_000, 60_000, 60_000);
+    const calledModels: string[] = [];
+
+    const mockClient = {
+      models: {
+        async generateContent(args: Record<string, unknown>) {
+          const model = String(args.model);
+          calledModels.push(model);
+          if (calledModels.length === 1) {
+            throw new Error('429 RESOURCE_EXHAUSTED quota exceeded');
+          }
+          if (calledModels.length === 2) {
+            throw new Error('503 UNAVAILABLE overloaded');
+          }
+          if (calledModels.length === 3) {
+            return { text: '{"incomplete": true}' };
+          }
+          return { text: '{"ok": true, "score": 91}' };
+        },
+        async generateContentStream() {
+          throw new Error('not used');
+        },
+      },
+    };
+
+    const result = await generateStructuredJson<{ ok: boolean; score: number }>({
+      endpoint: '/test',
+      prompt: 'test',
+      systemInstruction: 'test',
+      responseSchema: {},
+      profile: 'fast',
+      client: mockClient,
+      tracker,
+      validate: (obj) => typeof obj.score === 'number',
+    });
+
+    assert.equal(result.data.score, 91);
+    assert.equal(calledModels.length, 4);
+  });
+
+  it('streams chunks and fails over when initial stream hits 503', async () => {
+    const tracker = new ModelHealthTracker(30_000, 60_000, 60_000);
+    let attempts = 0;
+
+    const mockClient = {
+      models: {
+        async generateContent() {
+          throw new Error('not used');
+        },
+        async generateContentStream() {
+          attempts++;
+          if (attempts === 1) {
+            throw new Error('503 UNAVAILABLE high demand');
+          }
+          return (async function* () {
+            yield { text: '{"summary": "Great progress ' };
+            yield { text: 'across DSA.", "score": 85}' };
+          })();
+        },
+      },
+    };
+
+    const previews: string[] = [];
+    const res = await streamStructuredJson<{ summary: string; score: number }>({
+      endpoint: '/test-stream',
+      prompt: 'test',
+      systemInstruction: 'test',
+      responseSchema: {},
+      profile: 'deep',
+      client: mockClient,
+      tracker,
+      onChunk: (info) => previews.push(info.preview),
+    });
+
+    assert.equal(attempts, 2);
+    assert.equal(res.data.score, 85);
+    assert.ok(previews.length >= 1);
+  });
+
+  it('enforces stream timeout when async iterator stalls', async () => {
+    const tracker = new ModelHealthTracker(30_000, 60_000, 60_000);
+    const mockClient = {
+      models: {
+        async generateContent() {
+          throw new Error('not used');
+        },
+        async generateContentStream() {
+          return {
+            [Symbol.asyncIterator]() {
+              return {
+                next() {
+                  return new Promise<{ value?: { text?: string }; done?: boolean }>(() => {
+                    // Intentionally never resolves to simulate stalled stream
+                  });
+                },
+              };
+            },
+          } as AsyncIterable<{ text?: string }>;
+        },
+      },
+    };
+
+    await assert.rejects(
+      () =>
+        streamStructuredJson({
+          endpoint: '/test-stall',
+          prompt: 'test',
+          systemInstruction: 'test',
+          responseSchema: {},
+          profile: 'fast',
+          timeoutMs: 80,
+          client: mockClient,
+          tracker,
+        }),
+      (err: unknown) => err instanceof AiServiceError && err.code === 'TIMEOUT'
+    );
   });
 });

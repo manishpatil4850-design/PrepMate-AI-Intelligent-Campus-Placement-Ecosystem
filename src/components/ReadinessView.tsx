@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -28,11 +28,13 @@ import {
   DEFAULT_READINESS_WEIGHTS,
 } from '../utils/scoring';
 import {
+  analyzeSkillGaps,
   compareReadinessSnapshots,
   computeExplainableBreakdown,
   extractRepeatedlyMisunderstoodTopics,
+  recommendNextLearningActivities,
 } from '../utils/improvement';
-import { DSA_PROBLEMS } from '../data/curatedData';
+import { DSA_PROBLEMS, ROLE_REQUIREMENTS } from '../data/curatedData';
 import {
   generateImprovementPlanApi,
   requestReadinessRecommendationsApi,
@@ -53,6 +55,7 @@ const CATEGORY_TO_NAV: Record<keyof ReadinessWeights, NavSection> = {
 export function ReadinessView() {
   const {
     profile,
+    roadmap,
     resumeAnalyses,
     interviews,
     codingProgress,
@@ -68,6 +71,9 @@ export function ReadinessView() {
   } = useApp();
 
   const [draftWeights, setDraftWeights] = useState<ReadinessWeights>(readinessWeights);
+  useEffect(() => {
+    setDraftWeights(readinessWeights);
+  }, [readinessWeights]);
   const [savingWeights, setSavingWeights] = useState(false);
   const [aiPlan, setAiPlan] = useState<ReadinessRecommendationApiResult | null>(null);
   const [loadingAi, setLoadingAi] = useState(false);
@@ -108,7 +114,10 @@ export function ReadinessView() {
   );
 
   const trajectoryChartData = useMemo(() => {
-    const points = readinessSnapshots.map((s) => ({
+    const sorted = [...readinessSnapshots].sort((a, b) =>
+      a.createdAtIso.localeCompare(b.createdAtIso)
+    );
+    const points = sorted.map((s) => ({
       name: s.label.length > 14 ? `${s.label.slice(0, 13)}…` : s.label,
       score: s.overallScore ?? 0,
     }));
@@ -122,6 +131,25 @@ export function ReadinessView() {
     () => extractRepeatedlyMisunderstoodTopics(adaptiveSessions),
     [adaptiveSessions]
   );
+
+  const nextBestActivities = useMemo(() => {
+    const targetRole = profile?.targetRole || 'Software Developer';
+    const blueprint =
+      ROLE_REQUIREMENTS.find((r) => r.role === targetRole) ?? ROLE_REQUIREMENTS[0];
+    const latestResumeSkills = resumeAnalyses[0]?.identifiedSkills ?? [];
+    const gapReport = analyzeSkillGaps({
+      studentSkills: profile?.skills ?? [],
+      resumeSkills: latestResumeSkills,
+      requirement: blueprint,
+      readiness: liveReadiness,
+    });
+    return recommendNextLearningActivities({
+      readiness: liveReadiness,
+      gapReport,
+      misunderstoodTopics,
+      hasRoadmap: Boolean(roadmap),
+    });
+  }, [profile?.targetRole, profile?.skills, resumeAnalyses, liveReadiness, misunderstoodTopics, roadmap]);
 
   const weightSum =
     draftWeights.dsa +
@@ -140,6 +168,8 @@ export function ReadinessView() {
     setSavingWeights(true);
     try {
       await updateReadinessWeights(draftWeights);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to save readiness weights.');
     } finally {
       setSavingWeights(false);
     }
@@ -176,6 +206,8 @@ export function ReadinessView() {
         snapshotLabel.trim() || `Checkpoint ${readinessSnapshots.length + 1}`;
       await saveReadinessSnapshot(label);
       setSnapshotLabel('');
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to save readiness snapshot.');
     } finally {
       setSavingSnapshot(false);
     }
@@ -625,6 +657,36 @@ export function ReadinessView() {
                   </p>
                 </div>
               </div>
+
+              {/* Per-pillar delta table */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
+                {comparison.categoryDeltas.map((d) => (
+                  <div
+                    key={d.key}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0B1120]/60 px-2.5 py-2 text-center"
+                  >
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                      {d.label.split(' ')[0]}
+                    </p>
+                    <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {d.previous ?? '—'} → {d.current ?? '—'}
+                    </p>
+                    {d.delta !== null && (
+                      <p
+                        className={`font-mono text-[10px] font-semibold tabular-nums ${
+                          d.delta > 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : d.delta < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {d.delta > 0 ? `+${d.delta}` : d.delta}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -633,6 +695,61 @@ export function ReadinessView() {
           )}
         </section>
       </div>
+
+      {/* Deterministic Next Best Learning Activities */}
+      {nextBestActivities.length > 0 && (
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 space-y-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              Recommended Next Best Learning Activities
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Ranked directly from your actual assessment gaps, configured weights, missing skills, and adaptive drills.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {nextBestActivities.map((act) => {
+              const badgeCls =
+                act.priority === 'Critical'
+                  ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300'
+                  : act.priority === 'High'
+                    ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                    : 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300';
+              return (
+                <div
+                  key={act.id}
+                  className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${badgeCls}`}>
+                        {act.priority}
+                      </span>
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        {act.category} · {act.expectedImpact}
+                      </span>
+                    </div>
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                      {act.title}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      {act.rationale}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav(act.targetNav)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 px-3.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950 whitespace-nowrap shrink-0 self-start sm:self-center"
+                  >
+                    Start Activity
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Progress Trajectory Chart & AI Improvement Plan */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 space-y-5">

@@ -159,7 +159,7 @@ export function AdaptiveLearningView() {
   };
 
   const handleNextQuestion = async () => {
-    await loadQuestion(currentDifficulty, attempts);
+    await loadQuestion(currentDifficulty, attempts, activeOverrideTopic);
   };
 
   const handleFinishAndSave = async () => {
@@ -379,13 +379,18 @@ export function AdaptiveLearningView() {
               {/* Active Session Header */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4 dark:border-slate-800">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300">
                       {currentQuestion?.difficulty ?? currentDifficulty}
                     </span>
                     <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
                       {domain} · Q{attempts.length + (submitted ? 0 : 1)}
                     </span>
+                    {activeOverrideTopic && (
+                      <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                        Remediation: {activeOverrideTopic}
+                      </span>
+                    )}
                     {currentQuestion?.topic && (
                       <span className="text-xs text-slate-500 dark:text-slate-400">
                         · Topic: <strong className="text-slate-800 dark:text-slate-200">{currentQuestion.topic}</strong>
@@ -393,6 +398,23 @@ export function AdaptiveLearningView() {
                     )}
                   </div>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{difficultyReason}</p>
+                  {attempts.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <span>Path:</span>
+                      {attempts.map((a, idx) => (
+                        <span
+                          key={idx}
+                          className={`rounded px-1.5 py-0.5 ${
+                            a.isCorrect
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                          }`}
+                        >
+                          {a.difficulty[0]} {a.isCorrect ? '✓' : '✗'}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -505,7 +527,7 @@ export function AdaptiveLearningView() {
                         {latestAttempt.explanation}
                       </p>
 
-                      {!latestAttempt.isCorrect && (
+                      {!latestAttempt.isCorrect ? (
                         <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                           <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs dark:border-amber-900/50 dark:bg-amber-950/20">
                             <p className="font-semibold text-amber-900 dark:text-amber-300">
@@ -524,6 +546,17 @@ export function AdaptiveLearningView() {
                             </p>
                           </div>
                         </div>
+                      ) : (
+                        latestAttempt.recommendedPractice && (
+                          <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                            <p className="font-semibold text-emerald-900 dark:text-emerald-300">
+                              Next Stretch Practice
+                            </p>
+                            <p className="mt-1 text-emerald-800 dark:text-emerald-200/90">
+                              {latestAttempt.recommendedPractice}
+                            </p>
+                          </div>
+                        )
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">

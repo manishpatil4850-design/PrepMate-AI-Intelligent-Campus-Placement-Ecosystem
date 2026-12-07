@@ -13,15 +13,56 @@ import {
   generateStructuredJson,
   logAiTiming,
   streamStructuredJson,
+  type GenerateOptions,
   type ModelProfile,
-} from './server/aiService';
+} from './server/aiService.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Bounded server-side caches strictly for reusable, non-personalized educational content
+// Bounded server-side caches to prevent duplicate Gemini calls for identical inputs
 const dsaStaticCache = new TtlCache<Record<string, unknown>>(200, 30 * 60 * 1000);
 const aptitudeExplainCache = new TtlCache<Record<string, unknown>>(250, 30 * 60 * 1000);
+const resumeAnalyzeCache = new TtlCache<Record<string, unknown>>(100, 15 * 60 * 1000);
+const aiInsightCache = new TtlCache<Record<string, unknown>>(200, 10 * 60 * 1000);
+
+// Sliding-window rate limiter per client IP for AI & upload endpoints
+export class SlidingWindowRateLimiter {
+  private readonly hits = new Map<string, number[]>();
+  private readonly maxRequests: number;
+  private readonly windowMs: number;
+
+  constructor(maxRequests = 45, windowMs = 60_000) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+  }
+
+  allow(key: string, now = Date.now()): { allowed: boolean; retryAfterSec: number } {
+    const cutoff = now - this.windowMs;
+    const prev = (this.hits.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (prev.length >= this.maxRequests) {
+      const oldest = prev[0] ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + this.windowMs - now) / 1000));
+      this.hits.set(key, prev);
+      return { allowed: false, retryAfterSec };
+    }
+    prev.push(now);
+    this.hits.set(key, prev);
+    if (this.hits.size > 2000) {
+      for (const [k, list] of this.hits) {
+        if (list.length === 0 || list[list.length - 1] <= cutoff) {
+          this.hits.delete(k);
+        }
+      }
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+}
+
+const apiRateLimiter = new SlidingWindowRateLimiter(
+  Number(process.env.PREPMATE_RATE_LIMIT_PER_MIN) || 45,
+  60_000
+);
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -122,10 +163,49 @@ async function runStructuredOrStreamed<TFinal extends Record<string, unknown>>(p
   timeoutMs?: number;
   expectedChars?: number;
   stageLabel: string;
+  cache?: TtlCache<Record<string, unknown>>;
+  cacheKey?: string;
+  validate?: (raw: Record<string, unknown>) => boolean;
+  aiClient?: GenerateOptions['client'];
   transform: (raw: Record<string, unknown>) => TFinal;
 }): Promise<void> {
   const startedAt = Date.now();
   const isStream = wantsSseStream(params.req);
+
+  const cachedPayload =
+    params.cache && params.cacheKey ? (params.cache.get(params.cacheKey) as TFinal | undefined) : undefined;
+  if (cachedPayload) {
+    if (!isStream) {
+      sendTimedJson(params.res, cachedPayload, {
+        endpoint: params.endpoint,
+        model: 'cache',
+        cacheHit: true,
+        startedAt,
+        geminiMs: 0,
+      });
+      return;
+    }
+
+    params.res.status(200);
+    params.res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    params.res.setHeader('Cache-Control', 'no-cache, no-transform');
+    params.res.setHeader('Connection', 'keep-alive');
+    params.res.setHeader('X-Accel-Buffering', 'no');
+    params.res.flushHeaders?.();
+    writeSseEvent(params.res, 'stage', { stage: 'Loaded validated cached insights...', progress: 100 });
+    writeSseEvent(params.res, 'result', cachedPayload);
+    params.res.end();
+    logAiTiming({
+      endpoint: params.endpoint,
+      model: 'cache',
+      cacheHit: true,
+      streamed: true,
+      geminiMs: 0,
+      processingMs: Date.now() - startedAt,
+      totalMs: Date.now() - startedAt,
+    });
+    return;
+  }
 
   if (!isStream) {
     const { data, model, geminiMs } = await generateStructuredJson<Record<string, unknown>>({
@@ -135,8 +215,13 @@ async function runStructuredOrStreamed<TFinal extends Record<string, unknown>>(p
       responseSchema: params.responseSchema,
       profile: params.profile,
       timeoutMs: params.timeoutMs,
+      validate: params.validate,
+      client: params.aiClient,
     });
     const finalPayload = params.transform(data);
+    if (params.cache && params.cacheKey) {
+      params.cache.set(params.cacheKey, finalPayload);
+    }
     sendTimedJson(params.res, finalPayload, {
       endpoint: params.endpoint,
       model,
@@ -172,6 +257,8 @@ async function runStructuredOrStreamed<TFinal extends Record<string, unknown>>(p
       responseSchema: params.responseSchema,
       profile: params.profile,
       timeoutMs: params.timeoutMs,
+      validate: params.validate,
+      client: params.aiClient,
       onChunk: ({ chars, preview }) => {
         const pct = Math.min(92, Math.max(18, Math.round(15 + (chars / expectedChars) * 75)));
         writeSseEvent(params.res, 'preview', {
@@ -183,6 +270,9 @@ async function runStructuredOrStreamed<TFinal extends Record<string, unknown>>(p
     });
 
     const finalPayload = params.transform(data);
+    if (params.cache && params.cacheKey) {
+      params.cache.set(params.cacheKey, finalPayload);
+    }
     const totalMs = Date.now() - startedAt;
     const processingMs = Math.max(0, totalMs - geminiMs);
     logAiTiming({
@@ -223,10 +313,39 @@ const upload = multer({
   },
 });
 
-async function createApp() {
+export interface CreateAppOptions {
+  aiClient?: GenerateOptions['client'];
+  skipVite?: boolean;
+  rateLimiter?: SlidingWindowRateLimiter;
+}
+
+export async function createApp(options: CreateAppOptions = {}) {
   const app = express();
+  const aiClient = options.aiClient;
+  const rateLimiter = options.rateLimiter ?? apiRateLimiter;
   app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
+
+  app.use(['/api/ai', '/api/resume'], (req: Request, res: Response, next: NextFunction) => {
+    const clientIp = req.ip || req.socket?.remoteAddress || 'local';
+    const check = rateLimiter.allow(clientIp);
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSec));
+      res.status(429).json({
+        error: `Too many AI requests. Please wait ${check.retryAfterSec}s before retrying.`,
+        code: 'QUOTA_EXCEEDED',
+        retryable: true,
+      });
+      return;
+    }
+    next();
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -237,6 +356,8 @@ async function createApp() {
       cacheEntries: {
         dsa: dsaStaticCache.size(),
         aptitude: aptitudeExplainCache.size(),
+        resume: resumeAnalyzeCache.size(),
+        insights: aiInsightCache.size(),
       },
     });
   });
@@ -298,11 +419,12 @@ async function createApp() {
     }
   });
 
-  // 2. AI Resume Analyzer (supports SSE streaming via ?stream=1)
+  // 2. AI Resume Analyzer (supports SSE streaming via ?stream=1 + optional jobDescription + TTL cache)
   app.post('/api/ai/resume-analyze', async (req: Request, res: Response) => {
     try {
       const resumeText = compressWhitespace(String(req.body?.resumeText ?? ''), 12000);
       const targetRole = sanitizeString(req.body?.targetRole, 120);
+      const jobDescription = compressWhitespace(String(req.body?.jobDescription ?? ''), 3500);
 
       if (resumeText.length < 40) {
         res.status(400).json({
@@ -351,7 +473,13 @@ async function createApp() {
         ],
       };
 
-      const prompt = `Target Role: ${targetRole}\nResume:\n"""\n${resumeText}\n"""\nAudit for campus placement readiness in ${targetRole}. Give realistic 0-100 scores, extract explicit skills, write crisp 1-2 sentence audits for education/experience/projects, list 3-5 concise strengths, 3-5 weaknesses, 5-8 missing ATS keywords, 4-5 actionable improvements, and 4-6 recommended skills.`;
+      const jdBlock = jobDescription
+        ? `\nTarget Job Description:\n"""\n${jobDescription}\n"""\nPrioritize missingKeywords and improvementSuggestions against both ${targetRole} and the Job Description above.`
+        : '';
+
+      const prompt = `Target Role: ${targetRole}${jdBlock}\nResume:\n"""\n${resumeText}\n"""\nAudit for campus placement readiness in ${targetRole}. Give realistic 0-100 scores, extract explicit skills, write crisp 1-2 sentence audits for education/experience/projects, list 3-5 concise strengths, 3-5 weaknesses, 5-8 missing ATS keywords, 4-5 actionable improvements, and 4-6 recommended skills.`;
+
+      const cacheKey = buildCacheKey('resume', [targetRole, jobDescription, resumeText]);
 
       await runStructuredOrStreamed({
         req,
@@ -365,6 +493,12 @@ async function createApp() {
         timeoutMs: 30_000,
         expectedChars: 1700,
         stageLabel: 'Auditing resume sections and ATS keywords...',
+        cache: resumeAnalyzeCache,
+        cacheKey,
+        aiClient,
+        validate: (raw) =>
+          typeof raw.overallScore === 'number' &&
+          (Array.isArray(raw.strengths) || Array.isArray(raw.improvementSuggestions)),
         transform: (raw) => ({
           overallScore: clampScore(raw.overallScore),
           atsScore: clampScore(raw.atsScore),
@@ -391,6 +525,7 @@ async function createApp() {
       const jobRole = sanitizeString(req.body?.jobRole, 120);
       const difficulty = sanitizeString(req.body?.difficulty, 20);
       const interviewType = sanitizeString(req.body?.interviewType, 30);
+      const skills = sanitizeStringList(req.body?.skills, 15, 50);
       const rawCount = Number(req.body?.questionCount);
       const questionCount = Number.isInteger(rawCount) ? Math.max(3, Math.min(8, rawCount)) : 5;
 
@@ -430,7 +565,8 @@ async function createApp() {
         required: ['questions'],
       };
 
-      const prompt = `Generate ${questionCount} distinct ${difficulty} ${interviewType} placement interview questions for ${jobRole}, progressing from warm-up to deeper evaluation. Include 2-3 brief expectedKeyPoints per question.`;
+      const skillContext = skills.length > 0 ? `\nCandidate Skills: ${skills.join(', ')}` : '';
+      const prompt = `Generate ${questionCount} distinct ${difficulty} ${interviewType} placement interview questions for ${jobRole}, progressing from warm-up to deeper evaluation.${skillContext}\nInclude 2-3 brief expectedKeyPoints per question.`;
 
       const { data: raw, model, geminiMs } = await generateStructuredJson<{
         questions: Array<Record<string, unknown>>;
@@ -442,6 +578,10 @@ async function createApp() {
         responseSchema: schema,
         profile: 'fast',
         timeoutMs: 18_000,
+        client: aiClient,
+        validate: (obj) =>
+          Array.isArray(obj.questions) &&
+          obj.questions.some((q) => isRecord(q) && sanitizeString(q.question, 1200).length >= 10),
       });
 
       const questions = (Array.isArray(raw.questions) ? raw.questions : [])
@@ -475,7 +615,7 @@ async function createApp() {
     }
   });
 
-  // 4. AI Mock Interview: Evaluate Single Answer (fast model)
+  // 4. AI Mock Interview: Evaluate Single Answer + Follow-Up & Weakness Analysis (fast model)
   app.post('/api/ai/interview/evaluate', async (req: Request, res: Response) => {
     const startedAt = Date.now();
     try {
@@ -484,6 +624,9 @@ async function createApp() {
       const difficulty = sanitizeString(req.body?.difficulty, 20);
       const question = sanitizeString(req.body?.question, 1000);
       const answer = compressWhitespace(String(req.body?.answer ?? ''), 3500);
+      const previousQuestion = sanitizeString(req.body?.previousQuestion, 600);
+      const previousAnswer = compressWhitespace(String(req.body?.previousAnswer ?? ''), 1200);
+      const isFollowUp = Boolean(req.body?.isFollowUp);
 
       if (!question || !answer) {
         res.status(400).json({
@@ -504,6 +647,10 @@ async function createApp() {
           feedback: { type: Type.STRING },
           suggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
           idealAnswerSummary: { type: Type.STRING },
+          technicalWeaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
+          communicationWeaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
+          followUpQuestion: { type: Type.STRING },
+          followUpFocus: { type: Type.STRING },
         },
         required: [
           'score',
@@ -513,10 +660,24 @@ async function createApp() {
           'feedback',
           'suggestions',
           'idealAnswerSummary',
+          'technicalWeaknesses',
+          'communicationWeaknesses',
+          'followUpQuestion',
+          'followUpFocus',
         ],
       };
 
-      const prompt = `Role: ${jobRole} | Type: ${interviewType} | Difficulty: ${difficulty}\nQ: ${question}\nCandidate Answer: ${answer}\nGrade 0-100 strictly (score low if vague/off-topic). Return 2-3 sentence feedback, 2-3 concise suggestions, and a brief 2-sentence idealAnswerSummary.`;
+      const priorContext =
+        previousQuestion && previousAnswer
+          ? `\nPrior Q: ${previousQuestion}\nPrior Answer: ${previousAnswer}\n(This is a follow-up turn; set followUpQuestion to "" so the round progresses cleanly.)`
+          : isFollowUp
+            ? '\n(This is a follow-up turn; set followUpQuestion to "".)'
+            : '\nProvide 1 sharp, contextual followUpQuestion probing any missing edge case, trade-off, or vague claim in the candidate answer (or "" if their answer was already comprehensive).';
+
+      const prompt = `Role: ${jobRole} | Type: ${interviewType} | Difficulty: ${difficulty}
+Q: ${question}
+Candidate Answer: ${answer}${priorContext}
+Grade 0-100 strictly (score low if vague/off-topic). Return 2-3 sentence feedback, 2-3 concise suggestions, a brief 2-sentence idealAnswerSummary, 0-3 specific technicalWeaknesses, and 0-3 specific communicationWeaknesses (e.g., rambling, missing STAR metrics, unclear trade-offs).`;
 
       const { data: raw, model, geminiMs } = await generateStructuredJson<Record<string, unknown>>({
         endpoint: '/api/ai/interview/evaluate',
@@ -526,6 +687,9 @@ async function createApp() {
         responseSchema: schema,
         profile: 'fast',
         timeoutMs: 18_000,
+        client: aiClient,
+        validate: (obj) =>
+          typeof obj.score === 'number' && sanitizeString(obj.feedback, 2200).length > 0,
       });
 
       sendTimedJson(
@@ -538,6 +702,10 @@ async function createApp() {
           feedback: sanitizeString(raw.feedback, 2200),
           suggestions: sanitizeStringList(raw.suggestions, 6, 300),
           idealAnswerSummary: sanitizeString(raw.idealAnswerSummary, 1000),
+          technicalWeaknesses: sanitizeStringList(raw.technicalWeaknesses, 5, 220),
+          communicationWeaknesses: sanitizeStringList(raw.communicationWeaknesses, 5, 220),
+          followUpQuestion: isFollowUp ? '' : sanitizeString(raw.followUpQuestion, 500),
+          followUpFocus: isFollowUp ? '' : sanitizeString(raw.followUpFocus, 80),
         },
         {
           endpoint: '/api/ai/interview/evaluate',
@@ -628,6 +796,7 @@ async function createApp() {
         responseSchema: schema,
         profile: 'fast',
         timeoutMs: 18_000,
+        client: aiClient,
       });
 
       sendTimedJson(
@@ -730,6 +899,16 @@ Each phase: durationWeeks calibrated to ${hoursPerDay} hrs/day, 1-sentence weekl
         timeoutMs: 28_000,
         expectedChars: 2400,
         stageLabel: `Designing 6-phase ${targetCareer} roadmap...`,
+        cache: aiInsightCache,
+        cacheKey: buildCacheKey('roadmap', [
+          targetCareer,
+          experienceLevel,
+          String(hoursPerDay),
+          currentSkills.join(','),
+          interests,
+        ]),
+        aiClient,
+        validate: (obj) => Array.isArray(obj.phases) && obj.phases.length >= 3,
         transform: (raw) => {
           const phases = (Array.isArray(raw.phases) ? raw.phases : [])
             .filter(isRecord)
@@ -834,6 +1013,8 @@ Each phase: durationWeeks calibrated to ${hoursPerDay} hrs/day, 1-sentence weekl
         responseSchema: schema,
         profile: 'fast',
         timeoutMs: 18_000,
+        client: aiClient,
+        validate: (obj) => sanitizeString(obj.content, 4000).length > 10,
       });
 
       const payload = {
@@ -908,6 +1089,8 @@ Each phase: durationWeeks calibrated to ${hoursPerDay} hrs/day, 1-sentence weekl
         responseSchema: schema,
         profile: 'fast',
         timeoutMs: 16_000,
+        client: aiClient,
+        validate: (obj) => sanitizeString(obj.stepByStep, 2000).length > 5,
       });
 
       const payload = {
@@ -966,6 +1149,23 @@ Each phase: durationWeeks calibrated to ${hoursPerDay} hrs/day, 1-sentence weekl
         .map((c) => `${sanitizeString(c.label, 50)}: ${c.score === null ? 'Incomplete' : `${clampScore(c.score)}/100`}`)
         .join(' | ');
 
+      const readinessCacheKey = buildCacheKey('readiness-rec', [
+        targetRole,
+        String(overallScore ?? 'null'),
+        breakdown,
+      ]);
+      const cachedReadiness = aiInsightCache.get(readinessCacheKey);
+      if (cachedReadiness) {
+        sendTimedJson(res, cachedReadiness, {
+          endpoint: '/api/ai/readiness/recommendations',
+          model: 'cache',
+          cacheHit: true,
+          startedAt,
+          geminiMs: 0,
+        });
+        return;
+      }
+
       const prompt = `Role: ${targetRole} | Overall: ${overallScore === null ? 'Incomplete' : `${overallScore}/100`} | Pillars: ${breakdown || 'None'}\nReturn a 2-sentence readiness summary and 4 prioritized next actions focused on incomplete or weakest pillars.`;
 
       const { data: raw, model, geminiMs } = await generateStructuredJson<{
@@ -979,22 +1179,27 @@ Each phase: durationWeeks calibrated to ${hoursPerDay} hrs/day, 1-sentence weekl
         responseSchema: schema,
         profile: 'fast',
         timeoutMs: 18_000,
+        client: aiClient,
+        validate: (obj) => sanitizeString(obj.summary, 1000).length > 0 && Array.isArray(obj.actionPlan),
       });
+
+      const readinessPayload = {
+        summary: sanitizeString(raw.summary, 1000),
+        actionPlan: (Array.isArray(raw.actionPlan) ? raw.actionPlan : [])
+          .filter(isRecord)
+          .slice(0, 5)
+          .map((item) => ({
+            priority: sanitizeString(item.priority, 20) || 'High',
+            area: sanitizeString(item.area, 60),
+            action: sanitizeString(item.action, 300),
+            impact: sanitizeString(item.impact, 200),
+          })),
+      };
+      aiInsightCache.set(readinessCacheKey, readinessPayload);
 
       sendTimedJson(
         res,
-        {
-          summary: sanitizeString(raw.summary, 1000),
-          actionPlan: (Array.isArray(raw.actionPlan) ? raw.actionPlan : [])
-            .filter(isRecord)
-            .slice(0, 5)
-            .map((item) => ({
-              priority: sanitizeString(item.priority, 20) || 'High',
-              area: sanitizeString(item.area, 60),
-              action: sanitizeString(item.action, 300),
-              impact: sanitizeString(item.impact, 200),
-            })),
-        },
+        readinessPayload,
         {
           endpoint: '/api/ai/readiness/recommendations',
           model,
@@ -1074,6 +1279,15 @@ Return a 2-sentence diagnosis summary and 4-5 prioritized recommendations (Criti
         timeoutMs: 22_000,
         expectedChars: 1400,
         stageLabel: `Analyzing skill gaps for ${targetRole}...`,
+        cache: aiInsightCache,
+        cacheKey: buildCacheKey('gap-predict', [
+          targetRole,
+          studentSkills.join(','),
+          missingSkills.join(','),
+          scoreSummary,
+        ]),
+        aiClient,
+        validate: (obj) => sanitizeString(obj.summary, 1800).length > 0 && Array.isArray(obj.recommendations),
         transform: (raw) => {
           const recommendations = (Array.isArray(raw.recommendations) ? raw.recommendations : [])
             .filter(isRecord)
@@ -1158,10 +1372,17 @@ Provide 4 distinct options, 0-based correctIndex (0-3), 2-sentence explanation, 
         endpoint: '/api/ai/adaptive/next-question',
         prompt,
         systemInstruction:
-          'You are a fast adaptive placement assessment engine. Return one unambiguous, factually verified 4-option MCQ in compact JSON.',
+          'You are a fast adaptive placement assessment engine. Return one unambiguous, factually verified 4-option MCQ in compact JSON with 4 distinct options.',
         responseSchema: schema,
         profile: 'fast',
         timeoutMs: 16_000,
+        client: aiClient,
+        validate: (obj) => {
+          const q = sanitizeString(obj.question, 1000);
+          const opts = sanitizeStringList(obj.options, 4, 240);
+          const uniqueOpts = new Set(opts.map((o) => o.toLowerCase()));
+          return q.length >= 8 && opts.length === 4 && uniqueOpts.size === 4;
+        },
       });
 
       const questionText = sanitizeString(raw.question, 1000);
@@ -1261,6 +1482,17 @@ Return a 2-sentence summary, 2-sentence progressNarrative, and 4 high-leverage n
         timeoutMs: 20_000,
         expectedChars: 1100,
         stageLabel: 'Synthesizing personalized improvement trajectory...',
+        cache: aiInsightCache,
+        cacheKey: buildCacheKey('improvement-plan', [
+          targetRole,
+          String(previousScore ?? 'null'),
+          String(currentScore ?? 'null'),
+          improvedAreas.join(','),
+          remainingWeaknesses.join(','),
+          adaptiveMisunderstoodTopics.join(','),
+        ]),
+        aiClient,
+        validate: (obj) => sanitizeString(obj.summary, 1000).length > 0 && Array.isArray(obj.nextSteps),
         transform: (raw) => ({
           summary: sanitizeString(raw.summary, 1000),
           progressNarrative: sanitizeString(raw.progressNarrative, 1200),
@@ -1329,14 +1561,14 @@ Return a 2-sentence summary, 2-sentence progressNarrative, and 4 high-leverage n
     sendJsonError(res, err);
   });
 
-  if (!IS_PROD) {
+  if (!IS_PROD && !options.skipVite) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
+  } else if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
@@ -1349,12 +1581,18 @@ Return a 2-sentence summary, 2-sentence progressNarrative, and 4 high-leverage n
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PrepMate AI server running on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-createApp().catch((err) => {
-  console.error('Failed to start PrepMate AI server:', err);
-  process.exit(1);
-});
+if (process.env.PREPMATE_SKIP_LISTEN !== '1') {
+  createApp()
+    .then((app) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`PrepMate AI server running on http://0.0.0.0:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start PrepMate AI server:', err);
+      process.exit(1);
+    });
+}

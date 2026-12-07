@@ -24,6 +24,7 @@ import {
 } from 'recharts';
 import { useApp } from '../context/AppContext';
 import { DSA_PROBLEMS } from '../data/curatedData';
+import { extractRepeatedlyMisunderstoodTopics } from '../utils/improvement';
 import { calculateRoadmapProgress } from '../utils/scoring';
 import type { NavSection } from '../types';
 
@@ -35,6 +36,7 @@ export function DashboardView() {
     interviews,
     codingProgress,
     aptitudeResults,
+    adaptiveSessions,
     roadmap,
     recentActivities,
     setActiveNav,
@@ -141,6 +143,16 @@ export function DashboardView() {
       description: `You have solved ${solvedDsa} of ${DSA_PROBLEMS.length} core campus placement problems.`,
       cta: 'Practice DSA',
       nav: 'dsa',
+    });
+  }
+
+  const misunderstoodTopics = extractRepeatedlyMisunderstoodTopics(adaptiveSessions);
+  if (misunderstoodTopics.length > 0) {
+    recommendedActions.unshift({
+      title: `Reinforce weak topic: ${misunderstoodTopics[0].topic}`,
+      description: `Missed ${misunderstoodTopics[0].missCount}x in Adaptive Learning. Run a targeted remediation drill.`,
+      cta: 'Drill Topic',
+      nav: 'adaptive',
     });
   }
 

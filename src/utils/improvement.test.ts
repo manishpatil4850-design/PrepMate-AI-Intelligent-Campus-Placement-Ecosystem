@@ -8,6 +8,7 @@ import {
   computeExplainableBreakdown,
   computeNextAdaptiveDifficulty,
   extractRepeatedlyMisunderstoodTopics,
+  recommendNextLearningActivities,
 } from './improvement';
 import { calculatePlacementReadiness } from './scoring';
 import type {
@@ -241,5 +242,114 @@ test('improvement utilities safely handle partial or undefined fields without th
   assert.equal(agg.totalStudents, 1);
   assert.equal(agg.departmentBreakdown[0]?.department, 'Unspecified');
   assert.match(buildAnonymizedStudentCode(undefined as unknown as string, NaN, undefined as unknown as string), /^GEN-27-\d{4}$/);
+});
+
+test('recommendNextLearningActivities prioritizes incomplete weighted pillars and adaptive weak topics', () => {
+  const readiness = calculatePlacementReadiness({
+    resumeAnalyses: [
+      {
+        id: 'r1',
+        userId: 'u1',
+        resumeId: 'doc1',
+        fileName: 'cv.pdf',
+        targetRole: 'Full Stack Developer',
+        overallScore: 62,
+        atsScore: 60,
+        identifiedSkills: ['React'],
+        educationAnalysis: '',
+        experienceAnalysis: '',
+        projectAnalysis: '',
+        strengths: [],
+        weaknesses: [],
+        missingKeywords: [],
+        improvementSuggestions: [],
+        recommendedSkills: [],
+        createdAtIso: '2026-12-01T00:00:00Z',
+      },
+    ],
+    interviews: [],
+    codingProgress: [],
+    totalDsaProblems: 20,
+    aptitudeResults: [],
+  });
+
+  const activities = recommendNextLearningActivities({
+    readiness,
+    misunderstoodTopics: [{ topic: 'Dynamic Programming', missCount: 3 }],
+    hasRoadmap: false,
+  });
+
+  assert.ok(activities.length >= 3);
+  assert.equal(activities[0]?.priority, 'Critical');
+  assert.ok(activities.some((a) => a.targetNav === 'adaptive' && a.title.includes('Dynamic Programming')));
+  assert.ok(activities.some((a) => a.targetNav === 'dsa'));
+
+  // When all pillars exist and resume is the weakest completed pillar, resume boost is prioritized
+  const allComplete = calculatePlacementReadiness({
+    resumeAnalyses: [
+      {
+        id: 'r1',
+        userId: 'u1',
+        resumeId: 'doc1',
+        fileName: 'cv.pdf',
+        targetRole: 'Full Stack Developer',
+        overallScore: 52,
+        atsScore: 50,
+        identifiedSkills: ['React'],
+        educationAnalysis: '',
+        experienceAnalysis: '',
+        projectAnalysis: '',
+        strengths: [],
+        weaknesses: [],
+        missingKeywords: [],
+        improvementSuggestions: [],
+        recommendedSkills: [],
+        createdAtIso: '2026-12-01T00:00:00Z',
+      },
+    ],
+    interviews: [
+      {
+        id: 'i1',
+        userId: 'u1',
+        jobRole: 'Full Stack Developer',
+        difficulty: 'Medium',
+        interviewType: 'Technical',
+        status: 'completed',
+        totalQuestions: 4,
+        answeredCount: 4,
+        overallScore: 85,
+        technicalScore: 86,
+        relevanceScore: 85,
+        communicationScore: 84,
+        createdAtIso: '2026-12-01T00:00:00Z',
+      },
+    ],
+    codingProgress: Array.from({ length: 18 }, (_, i) => ({
+      id: `c${i}`,
+      userId: 'u1',
+      problemId: `p${i}`,
+      topic: 'Arrays',
+      difficulty: 'Medium' as const,
+      status: 'solved' as const,
+      notes: '',
+      codeDraft: '',
+      updatedAtIso: '2026-12-01T00:00:00Z',
+    })),
+    totalDsaProblems: 20,
+    aptitudeResults: [
+      {
+        id: 'a1',
+        userId: 'u1',
+        category: 'Quantitative Aptitude',
+        scorePercent: 88,
+        correctCount: 7,
+        totalQuestions: 8,
+        timeSpentSeconds: 200,
+        createdAtIso: '2026-12-01T00:00:00Z',
+      },
+    ],
+  });
+  const boostActivities = recommendNextLearningActivities({ readiness: allComplete });
+  assert.equal(boostActivities[0]?.targetNav, 'resume');
 });
 
