@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Express } from 'express';
-import { createApiApp, type CreateApiAppOptions } from '../server/app.ts';
+import { createApiApp, type CreateApiAppOptions } from './app.ts';
 
 let cachedApp: Express | null = null;
 
@@ -86,3 +86,4 @@ export function createVercelHandler(options?: CreateApiAppOptions) {
 }
 
 export default createVercelHandler();
+

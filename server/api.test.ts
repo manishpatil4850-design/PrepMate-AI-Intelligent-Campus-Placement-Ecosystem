@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 process.env.PREPMATE_SKIP_LISTEN = '1';
 
 const { createApp, SlidingWindowRateLimiter } = await import('../server');
-const { createVercelHandler, normalizeVercelApiUrl } = await import('../api/index');
+const { createVercelHandler, normalizeVercelApiUrl } = await import('../server/vercelHandler');
 const { modelHealthTracker } = await import('./aiService');
 
 async function requestJson(
@@ -361,6 +364,58 @@ describe('PrepMate AI Express API integration', () => {
       assert.match(sseRes.headers.get('content-type') ?? '', /text\/event-stream/);
       assert.match(sseBody, /event: result/);
       assert.match(sseBody, /"overallScore":86/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('generated api/index.js bundles local server modules without .ts imports and serves live requests', async () => {
+    const bundlePath = path.resolve(process.cwd(), 'api/index.js');
+    assert.equal(fs.existsSync(bundlePath), true, 'api/index.js bundle must exist (run npm run build:api)');
+    const bundleSource = fs.readFileSync(bundlePath, 'utf8');
+
+    // Verify no local TypeScript import statements remain, local server modules are inlined, and dynamic unpdf is preserved
+    assert.doesNotMatch(bundleSource, /from\s+["'][^"']*\.ts["']/);
+    assert.doesNotMatch(bundleSource, /import\s*\(["'][^"']*\.ts["']\)/);
+    assert.match(bundleSource, /createApiApp/);
+    assert.match(bundleSource, /generateStructuredJson/);
+    assert.match(bundleSource, /import\(["']unpdf["']\)/);
+
+    const bundledModule = await import('../api/index.js');
+    const defaultHandler = bundledModule.default as (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
+    assert.equal(typeof defaultHandler, 'function');
+
+    const server = http.createServer((req, res) => {
+      void defaultHandler(req, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const health = await requestJson(server, 'GET', '/api/index?__prepmate_path=health');
+      assert.equal(health.status, 200);
+      assert.equal(health.json?.status, 'ok');
+
+      const missing = await requestJson(server, 'GET', '/api/index?__prepmate_path=unknown-route');
+      assert.equal(missing.status, 404);
+      assert.equal(missing.json?.code, 'NOT_FOUND');
+
+      // Without GEMINI_API_KEY, AI route returns structured 503 JSON (not crash 500)
+      const prevKey = process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      try {
+        const aiRes = await requestJson(server, 'POST', '/api/index?__prepmate_path=ai/interview/questions', {
+          jobRole: 'Software Developer',
+          difficulty: 'Medium',
+          interviewType: 'Technical',
+          questionCount: 3,
+        });
+        assert.equal(aiRes.status, 503);
+        assert.equal(aiRes.json?.code, 'API_KEY_MISSING');
+      } finally {
+        if (prevKey !== undefined) {
+          process.env.GEMINI_API_KEY = prevKey;
+        }
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
