@@ -1,0 +1,6 @@
+{
+  "name": "PrepMate AI",
+  "description": "PrepMate AI – Your Personal AI Placement Coach for campus placements, resume analysis, mock interviews, career roadmaps, DSA, and aptitude preparation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

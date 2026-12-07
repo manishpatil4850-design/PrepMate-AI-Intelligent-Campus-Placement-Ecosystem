@@ -1,0 +1,406 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private student profile, academic details, skills, target role, and learning preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "college": { "type": "string", "maxLength": 160 },
+        "degree": { "type": "string", "maxLength": 100 },
+        "branch": { "type": "string", "maxLength": 100 },
+        "graduationYear": { "type": "integer" },
+        "skills": { "type": "array", "description": "Up to 40 skills" },
+        "targetRole": { "type": "string", "maxLength": 120 },
+        "resumeSummary": { "type": "string", "maxLength": 2000 },
+        "dailyStudyHours": { "type": "number" },
+        "experienceLevel": { "type": "string", "enum": ["Beginner", "Intermediate", "Advanced"] },
+        "preferredMode": { "type": "string", "enum": ["light", "dark", "system"] },
+        "shareAnonymizedTpoMetrics": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "email", "createdAt", "updatedAt"]
+    },
+    "ResumeDocument": {
+      "title": "ResumeDocument",
+      "description": "Uploaded resume file metadata and extracted text.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetRole": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "extractedText": { "type": "string", "minLength": 20, "maxLength": 25000 },
+        "fileSizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fileName", "targetRole", "extractedText", "createdAt"]
+    },
+    "ResumeAnalysis": {
+      "title": "ResumeAnalysis",
+      "description": "Structured Gemini AI analysis of a student's resume.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resumeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetRole": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "overallScore": { "type": "number" },
+        "atsScore": { "type": "number" },
+        "identifiedSkills": { "type": "array" },
+        "educationAnalysis": { "type": "string", "maxLength": 2000 },
+        "experienceAnalysis": { "type": "string", "maxLength": 2000 },
+        "projectAnalysis": { "type": "string", "maxLength": 2000 },
+        "strengths": { "type": "array" },
+        "weaknesses": { "type": "array" },
+        "missingKeywords": { "type": "array" },
+        "improvementSuggestions": { "type": "array" },
+        "recommendedSkills": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "resumeId",
+        "fileName",
+        "targetRole",
+        "overallScore",
+        "atsScore",
+        "strengths",
+        "weaknesses",
+        "missingKeywords",
+        "improvementSuggestions",
+        "recommendedSkills",
+        "createdAt"
+      ]
+    },
+    "MockInterview": {
+      "title": "MockInterview",
+      "description": "AI Mock Interview session metadata, questions, answers, and final scores.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobRole": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "interviewType": { "type": "string", "enum": ["Technical", "HR", "DSA", "Role-Based"] },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "totalQuestions": { "type": "integer" },
+        "answeredCount": { "type": "integer" },
+        "overallScore": { "type": "number" },
+        "technicalScore": { "type": "number" },
+        "relevanceScore": { "type": "number" },
+        "communicationScore": { "type": "number" },
+        "strengths": { "type": "array" },
+        "weaknesses": { "type": "array" },
+        "improvements": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "jobRole",
+        "difficulty",
+        "interviewType",
+        "status",
+        "totalQuestions",
+        "answeredCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InterviewFeedback": {
+      "title": "InterviewFeedback",
+      "description": "Per-question answer and Gemini evaluation linked to a mock interview.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "interviewId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionIndex": { "type": "integer" },
+        "question": { "type": "string", "minLength": 5, "maxLength": 1500 },
+        "answer": { "type": "string", "minLength": 1, "maxLength": 6000 },
+        "score": { "type": "number" },
+        "technicalScore": { "type": "number" },
+        "relevanceScore": { "type": "number" },
+        "communicationScore": { "type": "number" },
+        "feedback": { "type": "string", "maxLength": 2500 },
+        "suggestions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "interviewId",
+        "questionIndex",
+        "question",
+        "answer",
+        "score",
+        "feedback",
+        "createdAt"
+      ]
+    },
+    "CareerRoadmap": {
+      "title": "CareerRoadmap",
+      "description": "Personalized multi-phase career roadmap generated by Gemini with task completion state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetCareer": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "experienceLevel": { "type": "string", "enum": ["Beginner", "Intermediate", "Advanced"] },
+        "hoursPerDay": { "type": "number" },
+        "currentSkills": { "type": "array" },
+        "interests": { "type": "string", "maxLength": 500 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "phases": { "type": "array" },
+        "completedTaskIds": { "type": "array" },
+        "totalTasks": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "targetCareer",
+        "experienceLevel",
+        "hoursPerDay",
+        "phases",
+        "completedTaskIds",
+        "totalTasks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CodingProgress": {
+      "title": "CodingProgress",
+      "description": "Student progress on individual DSA problems.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "problemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "status": { "type": "string", "enum": ["unsolved", "attempted", "solved"] },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "codeDraft": { "type": "string", "maxLength": 12000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "problemId", "topic", "difficulty", "status", "updatedAt"]
+    },
+    "AptitudeResult": {
+      "title": "AptitudeResult",
+      "description": "Completed timed aptitude test score and breakdown.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Quantitative Aptitude", "Logical Reasoning", "Verbal Ability"] },
+        "scorePercent": { "type": "number" },
+        "correctCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "timeSpentSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "category",
+        "scorePercent",
+        "correctCount",
+        "totalQuestions",
+        "timeSpentSeconds",
+        "createdAt"
+      ]
+    },
+    "PlacementScore": {
+      "title": "PlacementScore",
+      "description": "Student configurable weights and computed placement readiness summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "overallScore": { "type": "number" },
+        "weights": { "type": "object" },
+        "completedCategories": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "weights", "completedCategories", "updatedAt"]
+    },
+    "InternshipListing": {
+      "title": "InternshipListing",
+      "description": "Verified external or clearly labeled sample internship and placement opportunities.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "opportunityType": { "type": "string", "enum": ["Internship", "Full-Time Placement"] },
+        "roleCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "location": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "eligibility": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "skills": { "type": "array" },
+        "applyUrl": { "type": "string", "minLength": 8, "maxLength": 500 },
+        "sourceType": { "type": "string", "enum": ["Verified Career Portal", "Sample Development Listing"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "company",
+        "opportunityType",
+        "roleCategory",
+        "location",
+        "eligibility",
+        "skills",
+        "applyUrl",
+        "sourceType",
+        "isActive",
+        "createdAt"
+      ]
+    },
+    "GapAnalysis": {
+      "title": "GapAnalysis",
+      "description": "AI Placement Gap Predictor diagnosis comparing student skills and assessments against configurable role requirements.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetRole": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "skillMatchPercent": { "type": "number" },
+        "missingSkills": { "type": "array" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "recommendations": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetRole", "skillMatchPercent", "missingSkills", "summary", "recommendations", "createdAt"]
+    },
+    "AdaptiveSession": {
+      "title": "AdaptiveSession",
+      "description": "Completed AI Adaptive Learning session tracking dynamic difficulty progression and misunderstood topics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetRole": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "questionsAnswered": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "accuracyPercent": { "type": "number" },
+        "startingDifficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "endingDifficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "misunderstoodTopics": { "type": "array" },
+        "masteredTopics": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "domain",
+        "targetRole",
+        "questionsAnswered",
+        "correctCount",
+        "accuracyPercent",
+        "startingDifficulty",
+        "endingDifficulty",
+        "misunderstoodTopics",
+        "masteredTopics",
+        "createdAt"
+      ]
+    },
+    "ReadinessSnapshot": {
+      "title": "ReadinessSnapshot",
+      "description": "Point-in-time placement readiness snapshot enabling previous vs. current progress comparison.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "overallScore": { "type": "number" },
+        "completedCategories": { "type": "integer" },
+        "categoryScores": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "label", "completedCategories", "categoryScores", "createdAt"]
+    },
+    "StudentCohortMetric": {
+      "title": "StudentCohortMetric",
+      "description": "Anonymized campus placement metric synced by students for authorized TPO aggregate analytics without exposing PII.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "graduationYear": { "type": "integer" },
+        "targetRole": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "overallScore": { "type": "number" },
+        "completedCategories": { "type": "integer" },
+        "dsaScore": { "type": "number" },
+        "aptitudeScore": { "type": "number" },
+        "technicalScore": { "type": "number" },
+        "interviewScore": { "type": "number" },
+        "resumeScore": { "type": "number" },
+        "missingSkills": { "type": "array" },
+        "needsTraining": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "studentCode",
+        "department",
+        "graduationYear",
+        "targetRole",
+        "completedCategories",
+        "missingSkills",
+        "needsTraining",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Student profile and private preferences, strictly owner-only."
+    },
+    "/resumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/ResumeDocument" },
+      "description": "Student uploaded resumes and extracted text."
+    },
+    "/resume_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/ResumeAnalysis" },
+      "description": "Gemini-generated resume analysis history per student."
+    },
+    "/mock_interviews/{interviewId}": {
+      "schema": { "$ref": "#/entities/MockInterview" },
+      "description": "AI mock interview sessions and final reports."
+    },
+    "/interview_feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/InterviewFeedback" },
+      "description": "Per-question answers and AI evaluations linked to a mock interview."
+    },
+    "/career_roadmaps/{roadmapId}": {
+      "schema": { "$ref": "#/entities/CareerRoadmap" },
+      "description": "Personalized AI career roadmaps with progress tracking."
+    },
+    "/coding_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/CodingProgress" },
+      "description": "DSA problem completion status and student notes."
+    },
+    "/aptitude_results/{resultId}": {
+      "schema": { "$ref": "#/entities/AptitudeResult" },
+      "description": "Timed aptitude assessment history."
+    },
+    "/placement_scores/{userId}": {
+      "schema": { "$ref": "#/entities/PlacementScore" },
+      "description": "Configurable readiness scoring weights and snapshot per student."
+    },
+    "/internships/{internshipId}": {
+      "schema": { "$ref": "#/entities/InternshipListing" },
+      "description": "Active internship and campus placement opportunities."
+    },
+    "/gap_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/GapAnalysis" },
+      "description": "AI Placement Gap Predictor reports scoped per student."
+    },
+    "/adaptive_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AdaptiveSession" },
+      "description": "Adaptive Learning practice sessions scoped per student."
+    },
+    "/readiness_snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/ReadinessSnapshot" },
+      "description": "Historical placement readiness snapshots per student for progress comparison."
+    },
+    "/placement_cohort_metrics/{userId}": {
+      "schema": { "$ref": "#/entities/StudentCohortMetric" },
+      "description": "Privacy-preserving anonymized placement metrics readable only by the student owner and authorized TPO/Admin officers."
+    }
+  }
+}

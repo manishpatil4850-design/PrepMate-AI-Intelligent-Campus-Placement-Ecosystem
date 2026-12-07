@@ -1,0 +1,676 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'manishpatil4850@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTpoOrAdmin() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/tpo_officers/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isStringListBounded(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
+    }
+
+    function isMapListBounded(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is map);
+    }
+
+    function isScore(val) {
+      return (val is int || val is float) && val >= 0 && val <= 100;
+    }
+
+    // --- Entity Validation Blueprints (Pillar 2) ---
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['userId', 'name', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'name', 'email', 'college', 'degree', 'branch',
+          'graduationYear', 'skills', 'targetRole', 'resumeSummary',
+          'dailyStudyHours', 'experienceLevel', 'preferredMode',
+          'shareAnonymizedTpoMetrics', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == uid
+        && isValidId(data.userId)
+        && isStringBounded(data.name, 1, 120)
+        && isStringBounded(data.email, 3, 254)
+        && (!('college' in data) || isStringBounded(data.college, 0, 160))
+        && (!('degree' in data) || isStringBounded(data.degree, 0, 100))
+        && (!('branch' in data) || isStringBounded(data.branch, 0, 100))
+        && (!('graduationYear' in data) || (data.graduationYear is int && data.graduationYear >= 2000 && data.graduationYear <= 2040))
+        && (!('skills' in data) || isStringListBounded(data.skills, 40))
+        && (!('targetRole' in data) || isStringBounded(data.targetRole, 0, 120))
+        && (!('resumeSummary' in data) || isStringBounded(data.resumeSummary, 0, 2000))
+        && (!('dailyStudyHours' in data) || ((data.dailyStudyHours is int || data.dailyStudyHours is float) && data.dailyStudyHours >= 0.5 && data.dailyStudyHours <= 16))
+        && (!('experienceLevel' in data) || (data.experienceLevel in ['Beginner', 'Intermediate', 'Advanced']))
+        && (!('preferredMode' in data) || (data.preferredMode in ['light', 'dark', 'system']))
+        && (!('shareAnonymizedTpoMetrics' in data) || data.shareAnonymizedTpoMetrics is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResumeDocument(data) {
+      return data.keys().hasAll(['userId', 'fileName', 'targetRole', 'extractedText', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'fileName', 'targetRole', 'extractedText', 'fileSizeBytes', 'createdAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isStringBounded(data.fileName, 1, 200)
+        && isStringBounded(data.targetRole, 1, 120)
+        && isStringBounded(data.extractedText, 20, 25000)
+        && (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 10485760))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidResumeAnalysis(data) {
+      return data.keys().hasAll([
+          'userId', 'resumeId', 'fileName', 'targetRole', 'overallScore', 'atsScore',
+          'strengths', 'weaknesses', 'missingKeywords', 'improvementSuggestions',
+          'recommendedSkills', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'resumeId', 'fileName', 'targetRole', 'overallScore', 'atsScore',
+          'identifiedSkills', 'educationAnalysis', 'experienceAnalysis', 'projectAnalysis',
+          'strengths', 'weaknesses', 'missingKeywords', 'improvementSuggestions',
+          'recommendedSkills', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isValidId(data.resumeId)
+        && isStringBounded(data.fileName, 1, 200)
+        && isStringBounded(data.targetRole, 1, 120)
+        && isScore(data.overallScore)
+        && isScore(data.atsScore)
+        && (!('identifiedSkills' in data) || isStringListBounded(data.identifiedSkills, 50))
+        && (!('educationAnalysis' in data) || isStringBounded(data.educationAnalysis, 0, 2000))
+        && (!('experienceAnalysis' in data) || isStringBounded(data.experienceAnalysis, 0, 2000))
+        && (!('projectAnalysis' in data) || isStringBounded(data.projectAnalysis, 0, 2000))
+        && isStringListBounded(data.strengths, 20)
+        && isStringListBounded(data.weaknesses, 20)
+        && isStringListBounded(data.missingKeywords, 30)
+        && isStringListBounded(data.improvementSuggestions, 20)
+        && isStringListBounded(data.recommendedSkills, 25)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMockInterview(data) {
+      return data.keys().hasAll([
+          'userId', 'jobRole', 'difficulty', 'interviewType', 'status',
+          'totalQuestions', 'answeredCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'jobRole', 'difficulty', 'interviewType', 'status',
+          'totalQuestions', 'answeredCount', 'overallScore', 'technicalScore',
+          'relevanceScore', 'communicationScore', 'strengths', 'weaknesses',
+          'improvements', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isStringBounded(data.jobRole, 1, 120)
+        && (data.difficulty in ['Easy', 'Medium', 'Hard'])
+        && (data.interviewType in ['Technical', 'HR', 'DSA', 'Role-Based'])
+        && (data.status in ['in_progress', 'completed'])
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 10
+        && data.answeredCount is int && data.answeredCount >= 0 && data.answeredCount <= data.totalQuestions
+        && (!('overallScore' in data) || isScore(data.overallScore))
+        && (!('technicalScore' in data) || isScore(data.technicalScore))
+        && (!('relevanceScore' in data) || isScore(data.relevanceScore))
+        && (!('communicationScore' in data) || isScore(data.communicationScore))
+        && (!('strengths' in data) || isStringListBounded(data.strengths, 15))
+        && (!('weaknesses' in data) || isStringListBounded(data.weaknesses, 15))
+        && (!('improvements' in data) || isStringListBounded(data.improvements, 15))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInterviewFeedback(data) {
+      return data.keys().hasAll([
+          'userId', 'interviewId', 'questionIndex', 'question', 'answer',
+          'score', 'feedback', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'interviewId', 'questionIndex', 'question', 'answer',
+          'score', 'technicalScore', 'relevanceScore', 'communicationScore',
+          'feedback', 'suggestions', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isValidId(data.interviewId)
+        && data.questionIndex is int && data.questionIndex >= 0 && data.questionIndex <= 20
+        && isStringBounded(data.question, 5, 1500)
+        && isStringBounded(data.answer, 1, 6000)
+        && isScore(data.score)
+        && (!('technicalScore' in data) || isScore(data.technicalScore))
+        && (!('relevanceScore' in data) || isScore(data.relevanceScore))
+        && (!('communicationScore' in data) || isScore(data.communicationScore))
+        && isStringBounded(data.feedback, 1, 2500)
+        && (!('suggestions' in data) || isStringListBounded(data.suggestions, 10))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCareerRoadmap(data) {
+      return data.keys().hasAll([
+          'userId', 'targetCareer', 'experienceLevel', 'hoursPerDay',
+          'phases', 'completedTaskIds', 'totalTasks', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'targetCareer', 'experienceLevel', 'hoursPerDay',
+          'currentSkills', 'interests', 'summary', 'phases',
+          'completedTaskIds', 'totalTasks', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isStringBounded(data.targetCareer, 1, 120)
+        && (data.experienceLevel in ['Beginner', 'Intermediate', 'Advanced'])
+        && (data.hoursPerDay is int || data.hoursPerDay is float) && data.hoursPerDay >= 0.5 && data.hoursPerDay <= 16
+        && (!('currentSkills' in data) || isStringListBounded(data.currentSkills, 40))
+        && (!('interests' in data) || isStringBounded(data.interests, 0, 500))
+        && (!('summary' in data) || isStringBounded(data.summary, 0, 2000))
+        && isMapListBounded(data.phases, 10)
+        && isStringListBounded(data.completedTaskIds, 120)
+        && data.totalTasks is int && data.totalTasks >= 0 && data.totalTasks <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCodingProgress(data) {
+      return data.keys().hasAll(['userId', 'problemId', 'topic', 'difficulty', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'problemId', 'topic', 'difficulty', 'status', 'notes', 'codeDraft', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isValidId(data.problemId)
+        && isStringBounded(data.topic, 1, 60)
+        && (data.difficulty in ['Easy', 'Medium', 'Hard'])
+        && (data.status in ['unsolved', 'attempted', 'solved'])
+        && (!('notes' in data) || isStringBounded(data.notes, 0, 4000))
+        && (!('codeDraft' in data) || isStringBounded(data.codeDraft, 0, 12000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAptitudeResult(data) {
+      return data.keys().hasAll([
+          'userId', 'category', 'scorePercent', 'correctCount',
+          'totalQuestions', 'timeSpentSeconds', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'category', 'scorePercent', 'correctCount',
+          'totalQuestions', 'timeSpentSeconds', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && (data.category in ['Quantitative Aptitude', 'Logical Reasoning', 'Verbal Ability'])
+        && isScore(data.scorePercent)
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= data.totalQuestions
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 50
+        && data.timeSpentSeconds is int && data.timeSpentSeconds >= 0 && data.timeSpentSeconds <= 7200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlacementScore(data, uid) {
+      return data.keys().hasAll(['userId', 'weights', 'completedCategories', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'overallScore', 'weights', 'completedCategories', 'updatedAt'])
+        && data.userId == uid
+        && isValidId(data.userId)
+        && (!('overallScore' in data) || data.overallScore == null || isScore(data.overallScore))
+        && data.weights is map
+        && data.weights.keys().hasAll(['dsa', 'aptitude', 'technical', 'interview', 'resume'])
+        && data.weights.keys().hasOnly(['dsa', 'aptitude', 'technical', 'interview', 'resume'])
+        && isScore(data.weights.dsa)
+        && isScore(data.weights.aptitude)
+        && isScore(data.weights.technical)
+        && isScore(data.weights.interview)
+        && isScore(data.weights.resume)
+        && data.completedCategories is int && data.completedCategories >= 0 && data.completedCategories <= 5
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInternship(data) {
+      return data.keys().hasAll([
+          'title', 'company', 'opportunityType', 'roleCategory', 'location',
+          'eligibility', 'skills', 'applyUrl', 'sourceType', 'isActive', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'company', 'opportunityType', 'roleCategory', 'location',
+          'eligibility', 'skills', 'applyUrl', 'sourceType', 'isActive', 'createdAt'
+        ])
+        && isStringBounded(data.title, 1, 140)
+        && isStringBounded(data.company, 1, 120)
+        && (data.opportunityType in ['Internship', 'Full-Time Placement'])
+        && isStringBounded(data.roleCategory, 1, 80)
+        && isStringBounded(data.location, 1, 120)
+        && isStringBounded(data.eligibility, 1, 300)
+        && isStringListBounded(data.skills, 20)
+        && isStringBounded(data.applyUrl, 8, 500)
+        && data.applyUrl.matches('^https://.*')
+        && (data.sourceType in ['Verified Career Portal', 'Sample Development Listing'])
+        && data.isActive is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isNullableScore(val) {
+      return val == null || isScore(val);
+    }
+
+    function isValidGapAnalysis(data) {
+      return data.keys().hasAll([
+          'userId', 'targetRole', 'skillMatchPercent', 'missingSkills',
+          'summary', 'recommendations', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'targetRole', 'skillMatchPercent', 'missingSkills',
+          'summary', 'recommendations', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isStringBounded(data.targetRole, 1, 120)
+        && isScore(data.skillMatchPercent)
+        && isStringListBounded(data.missingSkills, 30)
+        && isStringBounded(data.summary, 1, 2000)
+        && isMapListBounded(data.recommendations, 15)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdaptiveSession(data) {
+      return data.keys().hasAll([
+          'userId', 'domain', 'targetRole', 'questionsAnswered', 'correctCount',
+          'accuracyPercent', 'startingDifficulty', 'endingDifficulty',
+          'misunderstoodTopics', 'masteredTopics', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'domain', 'targetRole', 'questionsAnswered', 'correctCount',
+          'accuracyPercent', 'startingDifficulty', 'endingDifficulty',
+          'misunderstoodTopics', 'masteredTopics', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isStringBounded(data.domain, 1, 100)
+        && isStringBounded(data.targetRole, 1, 120)
+        && data.questionsAnswered is int && data.questionsAnswered >= 1 && data.questionsAnswered <= 50
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= data.questionsAnswered
+        && isScore(data.accuracyPercent)
+        && (data.startingDifficulty in ['Easy', 'Medium', 'Hard'])
+        && (data.endingDifficulty in ['Easy', 'Medium', 'Hard'])
+        && isStringListBounded(data.misunderstoodTopics, 30)
+        && isStringListBounded(data.masteredTopics, 30)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReadinessSnapshot(data) {
+      return data.keys().hasAll([
+          'userId', 'label', 'completedCategories', 'categoryScores', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'label', 'overallScore', 'completedCategories', 'categoryScores', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && isStringBounded(data.label, 1, 100)
+        && (!('overallScore' in data) || isNullableScore(data.overallScore))
+        && data.completedCategories is int && data.completedCategories >= 0 && data.completedCategories <= 5
+        && data.categoryScores is map
+        && data.categoryScores.keys().hasAll(['dsa', 'aptitude', 'technical', 'interview', 'resume'])
+        && data.categoryScores.keys().hasOnly(['dsa', 'aptitude', 'technical', 'interview', 'resume'])
+        && isNullableScore(data.categoryScores.dsa)
+        && isNullableScore(data.categoryScores.aptitude)
+        && isNullableScore(data.categoryScores.technical)
+        && isNullableScore(data.categoryScores.interview)
+        && isNullableScore(data.categoryScores.resume)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCohortMetric(data, uid) {
+      return data.keys().hasAll([
+          'userId', 'studentCode', 'department', 'graduationYear', 'targetRole',
+          'completedCategories', 'missingSkills', 'needsTraining', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'studentCode', 'department', 'graduationYear', 'targetRole',
+          'overallScore', 'completedCategories', 'dsaScore', 'aptitudeScore',
+          'technicalScore', 'interviewScore', 'resumeScore', 'missingSkills',
+          'needsTraining', 'updatedAt'
+        ])
+        && data.userId == uid
+        && isValidId(data.userId)
+        && isStringBounded(data.studentCode, 3, 32)
+        && isStringBounded(data.department, 1, 100)
+        && data.graduationYear is int && data.graduationYear >= 2000 && data.graduationYear <= 2040
+        && isStringBounded(data.targetRole, 1, 120)
+        && (!('overallScore' in data) || isNullableScore(data.overallScore))
+        && data.completedCategories is int && data.completedCategories >= 0 && data.completedCategories <= 5
+        && (!('dsaScore' in data) || isNullableScore(data.dsaScore))
+        && (!('aptitudeScore' in data) || isNullableScore(data.aptitudeScore))
+        && (!('technicalScore' in data) || isNullableScore(data.technicalScore))
+        && (!('interviewScore' in data) || isNullableScore(data.interviewScore))
+        && (!('resumeScore' in data) || isNullableScore(data.resumeScore))
+        && isStringListBounded(data.missingSkills, 25)
+        && data.needsTraining is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Match Blocks ---
+
+    // 1. Users (Strict PII isolation: owner-only get, no list)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'college', 'degree', 'branch', 'graduationYear',
+            'skills', 'targetRole', 'resumeSummary', 'dailyStudyHours',
+            'experienceLevel', 'preferredMode', 'shareAnonymizedTpoMetrics', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    // 2. Resumes (Append-only owned records)
+    match /resumes/{resumeId} {
+      allow get: if isSignedIn() && isValidId(resumeId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(resumeId)
+        && isValidResumeDocument(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(resumeId) && existing().userId == request.auth.uid;
+    }
+
+    // 3. Resume Analyses (Referentially verified against resumes/{resumeId})
+    match /resume_analyses/{analysisId} {
+      allow get: if isSignedIn() && isValidId(analysisId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(analysisId)
+        && isValidResumeAnalysis(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/resumes/$(incoming().resumeId))
+        && get(/databases/$(database)/documents/resumes/$(incoming().resumeId)).data.userId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(analysisId) && existing().userId == request.auth.uid;
+    }
+
+    // 4. Mock Interviews (Action-based updates + Terminal State Lock when completed)
+    match /mock_interviews/{interviewId} {
+      allow get: if isSignedIn() && isValidId(interviewId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(interviewId)
+        && isValidMockInterview(incoming())
+        && incoming().status == 'in_progress'
+        && incoming().answeredCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(interviewId)
+        && isValidMockInterview(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().status != 'completed' && (
+              // Action: Record answer progress
+              (
+                incoming().status == 'in_progress' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['answeredCount', 'updatedAt'])
+              ) ||
+              // Action: Complete interview & store final report
+              (
+                incoming().status == 'completed' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'answeredCount', 'overallScore', 'technicalScore',
+                  'relevanceScore', 'communicationScore', 'strengths',
+                  'weaknesses', 'improvements', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(interviewId) && existing().userId == request.auth.uid;
+    }
+
+    // 5. Interview Feedback (Referentially verified against mock_interviews/{interviewId})
+    match /interview_feedback/{feedbackId} {
+      allow get: if isSignedIn() && isValidId(feedbackId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(feedbackId)
+        && isValidInterviewFeedback(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/mock_interviews/$(incoming().interviewId))
+        && get(/databases/$(database)/documents/mock_interviews/$(incoming().interviewId)).data.userId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(feedbackId) && existing().userId == request.auth.uid;
+    }
+
+    // 6. Career Roadmaps (Action-based task completion or roadmap regeneration)
+    match /career_roadmaps/{roadmapId} {
+      allow get: if isSignedIn() && isValidId(roadmapId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(roadmapId)
+        && isValidCareerRoadmap(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(roadmapId)
+        && isValidCareerRoadmap(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          // Action: Toggle task completion
+          incoming().diff(existing()).affectedKeys().hasOnly(['completedTaskIds', 'updatedAt']) ||
+          // Action: Regenerate roadmap
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'targetCareer', 'experienceLevel', 'hoursPerDay', 'currentSkills',
+            'interests', 'summary', 'phases', 'completedTaskIds', 'totalTasks', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedUser() && isValidId(roadmapId) && existing().userId == request.auth.uid;
+    }
+
+    // 7. Coding Progress (Owner-only status and notes tracking)
+    match /coding_progress/{progressId} {
+      allow get: if isSignedIn() && isValidId(progressId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(progressId)
+        && isValidCodingProgress(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(progressId)
+        && isValidCodingProgress(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().problemId == existing().problemId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'codeDraft', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(progressId) && existing().userId == request.auth.uid;
+    }
+
+    // 8. Aptitude Results (Immutable test results)
+    match /aptitude_results/{resultId} {
+      allow get: if isSignedIn() && isValidId(resultId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(resultId)
+        && isValidAptitudeResult(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(resultId) && existing().userId == request.auth.uid;
+    }
+
+    // 9. Placement Scores (Owner-only readiness weights & snapshot)
+    match /placement_scores/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidPlacementScore(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidPlacementScore(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['overallScore', 'weights', 'completedCategories', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    // 10. Internships (Active opportunities readable by signed-in users; admin-only writes)
+    match /internships/{internshipId} {
+      allow get: if isSignedIn() && isValidId(internshipId) && existing().isActive == true;
+      allow list: if isSignedIn() && existing().isActive == true;
+      allow create: if isAdmin()
+        && isValidId(internshipId)
+        && isValidInternship(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(internshipId)
+        && isValidInternship(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'company', 'opportunityType', 'roleCategory',
+          'location', 'eligibility', 'skills', 'applyUrl', 'sourceType', 'isActive'
+        ]);
+      allow delete: if isAdmin() && isValidId(internshipId);
+    }
+
+    // 11. Placement Gap Analyses (Append-only owned records)
+    match /gap_analyses/{analysisId} {
+      allow get: if isSignedIn() && isValidId(analysisId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(analysisId)
+        && isValidGapAnalysis(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(analysisId) && existing().userId == request.auth.uid;
+    }
+
+    // 12. Adaptive Learning Sessions (Append-only owned records)
+    match /adaptive_sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidAdaptiveSession(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(sessionId) && existing().userId == request.auth.uid;
+    }
+
+    // 13. Readiness Snapshots (Append-only owned progress milestones)
+    match /readiness_snapshots/{snapshotId} {
+      allow get: if isSignedIn() && isValidId(snapshotId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(snapshotId)
+        && isValidReadinessSnapshot(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(snapshotId) && existing().userId == request.auth.uid;
+    }
+
+    // 14. Anonymized Cohort Metrics for TPO Analytics (Zero PII; owner writes own doc; TPO/Admin reads cohort)
+    match /placement_cohort_metrics/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isTpoOrAdmin());
+      allow list: if isTpoOrAdmin() && existing().userId is string;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidCohortMetric(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidCohortMetric(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentCode', 'department', 'graduationYear', 'targetRole',
+          'overallScore', 'completedCategories', 'dsaScore', 'aptitudeScore',
+          'technicalScore', 'interviewScore', 'resumeScore', 'missingSkills',
+          'needsTraining', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+    }
+
+    // Admin registry (read-only for self check, managed via console)
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Authorized TPO / Placement Officer registry (self-check get; managed by admin/console)
+    match /tpo_officers/{officerUid} {
+      allow get: if isSignedIn() && isValidId(officerUid) && (request.auth.uid == officerUid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+  }
+}
