@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 process.env.PREPMATE_SKIP_LISTEN = '1';
 
 const { createApp, SlidingWindowRateLimiter } = await import('../server');
+const { createVercelHandler, normalizeVercelApiUrl } = await import('../api/index');
 const { modelHealthTracker } = await import('./aiService');
 
 async function requestJson(
@@ -262,6 +263,104 @@ describe('PrepMate AI Express API integration', () => {
       });
       assert.equal(second.status, 429);
       assert.equal(second.json?.code, 'QUOTA_EXCEEDED');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('normalizes Vercel rewrite paths and serves AI routes & SSE streams via api/index.ts handler', async () => {
+    assert.equal(normalizeVercelApiUrl('/api/index?__prepmate_path=health'), '/api/health');
+    assert.equal(
+      normalizeVercelApiUrl('/api/index?__prepmate_path=ai/resume-analyze&stream=1'),
+      '/api/ai/resume-analyze?stream=1'
+    );
+    assert.equal(
+      normalizeVercelApiUrl('/api/ai/interview/questions?__prepmate_path=ai/interview/questions'),
+      '/api/ai/interview/questions'
+    );
+
+    const mockClient = {
+      models: {
+        async generateContent() {
+          return {
+            text: JSON.stringify({
+              questions: [
+                {
+                  question: 'Explain event loop phases in Node.js.',
+                  focusArea: 'Technical',
+                  expectedKeyPoints: ['Timers', 'Poll', 'Microtasks'],
+                },
+              ],
+            }),
+          };
+        },
+        async generateContentStream() {
+          return (async function* () {
+            yield {
+              text: JSON.stringify({
+                overallScore: 86,
+                atsScore: 84,
+                identifiedSkills: ['React', 'TypeScript'],
+                educationAnalysis: 'Strong CS foundation.',
+                experienceAnalysis: 'Solid internship.',
+                projectAnalysis: 'Measurable impact.',
+                strengths: ['Clear metrics'],
+                weaknesses: ['Add Docker'],
+                missingKeywords: ['Docker'],
+                improvementSuggestions: ['Add CI/CD details'],
+                recommendedSkills: ['Docker'],
+              }),
+            };
+          })();
+        },
+      },
+    };
+
+    const handler = createVercelHandler({
+      aiClient: mockClient,
+      rateLimiter: new SlidingWindowRateLimiter(100, 60_000),
+    });
+    const server = http.createServer((req, res) => {
+      void handler(req, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const health = await requestJson(server, 'GET', '/api/index?__prepmate_path=health');
+      assert.equal(health.status, 200);
+      assert.equal(health.json?.status, 'ok');
+
+      const questions = await requestJson(
+        server,
+        'POST',
+        '/api/index?__prepmate_path=ai/interview/questions',
+        {
+          jobRole: 'Backend Developer',
+          difficulty: 'Medium',
+          interviewType: 'Technical',
+          questionCount: 3,
+        }
+      );
+      assert.equal(questions.status, 200);
+      assert.equal(Array.isArray(questions.json?.questions), true);
+
+      const addr = server.address() as AddressInfo;
+      const sseRes = await fetch(
+        `http://127.0.0.1:${addr.port}/api/index?__prepmate_path=ai/resume-analyze&stream=1`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetRole: 'Full Stack Developer',
+            resumeText: 'B.Tech CS candidate skilled in React, TypeScript, Node.js, and Firebase.',
+          }),
+        }
+      );
+      const sseBody = await sseRes.text();
+      assert.equal(sseRes.status, 200);
+      assert.match(sseRes.headers.get('content-type') ?? '', /text\/event-stream/);
+      assert.match(sseBody, /event: result/);
+      assert.match(sseBody, /"overallScore":86/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
