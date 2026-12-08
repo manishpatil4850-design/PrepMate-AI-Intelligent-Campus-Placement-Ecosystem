@@ -1,17 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  reload,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-  type User,
-} from 'firebase/auth';
-import {
   collection,
   deleteDoc,
   doc,
@@ -27,10 +15,11 @@ import {
 import {
   auth,
   db,
-  formatAuthError,
-  googleProvider,
+  ensureAnonymousSession,
   handleFirestoreError,
+  onAuthStateChanged,
   OperationType,
+  type User,
 } from '../lib/firebase';
 import {
   CURATED_INTERNSHIPS,
@@ -98,12 +87,22 @@ export interface ToastMessage {
   text: string;
 }
 
+interface LocalWorkspaceSnapshot {
+  profile: UserProfile;
+  resumeAnalyses: ResumeAnalysisRecord[];
+  interviews: MockInterviewRecord[];
+  interviewFeedbacks: Record<string, InterviewAnswerFeedback[]>;
+  roadmap: CareerRoadmapRecord | null;
+  codingProgress: CodingProgressRecord[];
+  aptitudeResults: AptitudeResultRecord[];
+  readinessWeights: ReadinessWeights;
+  gapAnalyses: GapAnalysisRecord[];
+  adaptiveSessions: AdaptiveSessionRecord[];
+  readinessSnapshots: ReadinessSnapshotRecord[];
+  tpoCohortMetrics: StudentCohortMetricRecord[];
+}
+
 interface AppContextValue {
-  user: User | null;
-  authReady: boolean;
-  isDemoMode: boolean;
-  isAuthenticated: boolean;
-  needsEmailVerification: boolean;
   dataLoading: boolean;
   theme: ThemeMode;
   toggleTheme: () => void;
@@ -113,16 +112,6 @@ interface AppContextValue {
   toasts: ToastMessage[];
   notify: (type: ToastMessage['type'], text: string) => void;
   dismissToast: (id: string) => void;
-
-  // Auth actions
-  signInWithGoogle: () => Promise<void>;
-  signInWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
-  resetPassword: (email: string) => Promise<void>;
-  refreshEmailVerification: () => Promise<boolean>;
-  resendVerificationEmail: () => Promise<void>;
-  enterDemoMode: () => void;
-  logout: () => Promise<void>;
 
   // Domain Data
   profile: UserProfile | null;
@@ -141,9 +130,6 @@ interface AppContextValue {
   readinessSnapshots: ReadinessSnapshotRecord[];
   tpoCohortMetrics: StudentCohortMetricRecord[];
   tpoCohortLoading: boolean;
-  isTpoAuthorized: boolean;
-  demoTpoAccess: boolean;
-  setDemoTpoAccess: (enabled: boolean) => void;
 
   // Domain Mutations
   saveProfile: (updates: Partial<UserProfile>) => Promise<void>;
@@ -202,20 +188,87 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+const WORKSPACE_ID_STORAGE_KEY = 'prepmate-workspace-id';
+const WORKSPACE_DATA_STORAGE_KEY = 'prepmate-workspace-v1';
+
 function makeDocId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
+function getOrCreateWorkspaceId(): string {
+  if (typeof window === 'undefined') return 'local_student_01';
+  try {
+    const existing = window.localStorage.getItem(WORKSPACE_ID_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{4,128}$/.test(existing)) {
+      return existing;
+    }
+    const created = makeDocId('student');
+    window.localStorage.setItem(WORKSPACE_ID_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return 'local_student_01';
+  }
+}
+
+function getDefaultWorkspaceSnapshot(): LocalWorkspaceSnapshot {
+  return {
+    profile: { ...DEMO_PROFILE, userId: getOrCreateWorkspaceId() },
+    resumeAnalyses: DEMO_RESUME_ANALYSES,
+    interviews: DEMO_INTERVIEWS,
+    interviewFeedbacks: {},
+    roadmap: DEMO_ROADMAP,
+    codingProgress: DEMO_CODING_PROGRESS,
+    aptitudeResults: DEMO_APTITUDE_RESULTS,
+    readinessWeights: DEFAULT_READINESS_WEIGHTS,
+    gapAnalyses: DEMO_GAP_ANALYSES,
+    adaptiveSessions: DEMO_ADAPTIVE_SESSIONS,
+    readinessSnapshots: DEMO_READINESS_SNAPSHOTS,
+    tpoCohortMetrics: [],
+  };
+}
+
+function loadInitialWorkspace(): LocalWorkspaceSnapshot {
+  const fallback = getDefaultWorkspaceSnapshot();
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_DATA_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<LocalWorkspaceSnapshot>;
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    return {
+      profile: parsed.profile && typeof parsed.profile === 'object'
+        ? { ...fallback.profile, ...parsed.profile }
+        : fallback.profile,
+      resumeAnalyses: Array.isArray(parsed.resumeAnalyses) ? parsed.resumeAnalyses : fallback.resumeAnalyses,
+      interviews: Array.isArray(parsed.interviews) ? parsed.interviews : fallback.interviews,
+      interviewFeedbacks:
+        parsed.interviewFeedbacks && typeof parsed.interviewFeedbacks === 'object'
+          ? parsed.interviewFeedbacks
+          : {},
+      roadmap: parsed.roadmap !== undefined ? parsed.roadmap : fallback.roadmap,
+      codingProgress: Array.isArray(parsed.codingProgress) ? parsed.codingProgress : fallback.codingProgress,
+      aptitudeResults: Array.isArray(parsed.aptitudeResults) ? parsed.aptitudeResults : fallback.aptitudeResults,
+      readinessWeights: parsed.readinessWeights
+        ? normalizeWeights(parsed.readinessWeights)
+        : DEFAULT_READINESS_WEIGHTS,
+      gapAnalyses: Array.isArray(parsed.gapAnalyses) ? parsed.gapAnalyses : fallback.gapAnalyses,
+      adaptiveSessions: Array.isArray(parsed.adaptiveSessions) ? parsed.adaptiveSessions : fallback.adaptiveSessions,
+      readinessSnapshots: Array.isArray(parsed.readinessSnapshots)
+        ? parsed.readinessSnapshots
+        : fallback.readinessSnapshots,
+      tpoCohortMetrics: Array.isArray(parsed.tpoCohortMetrics) ? parsed.tpoCohortMetrics : [],
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const initialWorkspace = useMemo(() => loadInitialWorkspace(), []);
+
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    const params = new URLSearchParams(window.location.search);
-    return params.get('autostart') === '1' || params.get('demo') === '1';
-  });
-  const [dataLoading, setDataLoading] = useState(false);
+  const [dataLoading] = useState(false);
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -228,25 +281,66 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const themeRef = useRef<ThemeMode>(theme);
   themeRef.current = theme;
   const userDocExistsRef = useRef(false);
-  const [emailVerifiedFlag, setEmailVerifiedFlag] = useState(false);
+  const anonInitStartedRef = useRef(false);
 
-  // Domain state
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [resumeAnalyses, setResumeAnalyses] = useState<ResumeAnalysisRecord[]>([]);
-  const [interviews, setInterviews] = useState<MockInterviewRecord[]>([]);
-  const [interviewFeedbacks, setInterviewFeedbacks] = useState<Record<string, InterviewAnswerFeedback[]>>({});
-  const [roadmap, setRoadmap] = useState<CareerRoadmapRecord | null>(null);
-  const [codingProgress, setCodingProgress] = useState<CodingProgressRecord[]>([]);
-  const [aptitudeResults, setAptitudeResults] = useState<AptitudeResultRecord[]>([]);
-  const [readinessWeights, setReadinessWeights] = useState<ReadinessWeights>(DEFAULT_READINESS_WEIGHTS);
+  // Domain state (immediately hydrated from local workspace / starter data)
+  const [profile, setProfile] = useState<UserProfile | null>(initialWorkspace.profile);
+  const [resumeAnalyses, setResumeAnalyses] = useState<ResumeAnalysisRecord[]>(initialWorkspace.resumeAnalyses);
+  const [interviews, setInterviews] = useState<MockInterviewRecord[]>(initialWorkspace.interviews);
+  const [interviewFeedbacks, setInterviewFeedbacks] = useState<Record<string, InterviewAnswerFeedback[]>>(
+    initialWorkspace.interviewFeedbacks
+  );
+  const [roadmap, setRoadmap] = useState<CareerRoadmapRecord | null>(initialWorkspace.roadmap);
+  const [codingProgress, setCodingProgress] = useState<CodingProgressRecord[]>(initialWorkspace.codingProgress);
+  const [aptitudeResults, setAptitudeResults] = useState<AptitudeResultRecord[]>(initialWorkspace.aptitudeResults);
+  const [readinessWeights, setReadinessWeights] = useState<ReadinessWeights>(initialWorkspace.readinessWeights);
   const [internships, setInternships] = useState<InternshipOpportunity[]>(CURATED_INTERNSHIPS);
-  const [gapAnalyses, setGapAnalyses] = useState<GapAnalysisRecord[]>([]);
-  const [adaptiveSessions, setAdaptiveSessions] = useState<AdaptiveSessionRecord[]>([]);
-  const [readinessSnapshots, setReadinessSnapshots] = useState<ReadinessSnapshotRecord[]>([]);
-  const [tpoCohortMetrics, setTpoCohortMetrics] = useState<StudentCohortMetricRecord[]>([]);
+  const [gapAnalyses, setGapAnalyses] = useState<GapAnalysisRecord[]>(initialWorkspace.gapAnalyses);
+  const [adaptiveSessions, setAdaptiveSessions] = useState<AdaptiveSessionRecord[]>(initialWorkspace.adaptiveSessions);
+  const [readinessSnapshots, setReadinessSnapshots] = useState<ReadinessSnapshotRecord[]>(
+    initialWorkspace.readinessSnapshots
+  );
+  const [tpoCohortMetrics, setTpoCohortMetrics] = useState<StudentCohortMetricRecord[]>(
+    initialWorkspace.tpoCohortMetrics
+  );
   const [tpoCohortLoading, setTpoCohortLoading] = useState(false);
-  const [firebaseTpoAuthorized, setFirebaseTpoAuthorized] = useState(false);
-  const [demoTpoAccess, setDemoTpoAccess] = useState(true);
+
+  // Persist workspace state to localStorage automatically
+  useEffect(() => {
+    if (typeof window === 'undefined' || !profile) return;
+    try {
+      const snapshot: LocalWorkspaceSnapshot = {
+        profile,
+        resumeAnalyses,
+        interviews,
+        interviewFeedbacks,
+        roadmap,
+        codingProgress,
+        aptitudeResults,
+        readinessWeights,
+        gapAnalyses,
+        adaptiveSessions,
+        readinessSnapshots,
+        tpoCohortMetrics,
+      };
+      window.localStorage.setItem(WORKSPACE_DATA_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+  }, [
+    profile,
+    resumeAnalyses,
+    interviews,
+    interviewFeedbacks,
+    roadmap,
+    codingProgress,
+    aptitudeResults,
+    readinessWeights,
+    gapAnalyses,
+    adaptiveSessions,
+    readinessSnapshots,
+    tpoCohortMetrics,
+  ]);
 
   const notify = useCallback((type: ToastMessage['type'], text: string) => {
     const id = makeDocId('toast');
@@ -286,51 +380,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
-  // Listen to Firebase Auth state
+  // Establish silent per-browser Firebase session without any login or UI gate
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
-      setEmailVerifiedFlag(Boolean(firebaseUser?.emailVerified));
       userDocExistsRef.current = false;
-      if (firebaseUser) {
-        setIsDemoMode(false);
+      if (!firebaseUser && !anonInitStartedRef.current) {
+        anonInitStartedRef.current = true;
+        void ensureAnonymousSession();
       }
-      setAuthReady(true);
     });
     return unsubscribe;
   }, []);
 
-  const needsEmailVerification = Boolean(user && !emailVerifiedFlag);
-  const isAuthenticated = Boolean(user || isDemoMode);
-  const isTpoAuthorized = user ? firebaseTpoAuthorized : isDemoMode && demoTpoAccess;
-
-  // Load Demo data when demo mode is active
+  // Load active Firestore internship catalog (read-only) independently of session state
   useEffect(() => {
-    if (!isDemoMode || user) return;
-    setProfile(DEMO_PROFILE);
-    setResumeAnalyses(DEMO_RESUME_ANALYSES);
-    setInterviews(DEMO_INTERVIEWS);
-    setRoadmap(DEMO_ROADMAP);
-    setCodingProgress(DEMO_CODING_PROGRESS);
-    setAptitudeResults(DEMO_APTITUDE_RESULTS);
-    setGapAnalyses(DEMO_GAP_ANALYSES);
-    setAdaptiveSessions(DEMO_ADAPTIVE_SESSIONS);
-    setReadinessSnapshots(DEMO_READINESS_SNAPSHOTS);
-    setReadinessWeights(DEFAULT_READINESS_WEIGHTS);
-    setInternships(CURATED_INTERNSHIPS);
-    setDataLoading(false);
-  }, [isDemoMode, user]);
+    let cancelled = false;
+    getDocs(query(collection(db, 'internships'), where('isActive', '==', true), limit(50)))
+      .then((internshipSnap) => {
+        if (cancelled || !internshipSnap || internshipSnap.empty) return;
+        const fromDb: InternshipOpportunity[] = internshipSnap.docs.map((d) =>
+          normalizeInternshipDoc(d.id, d.data())
+        );
+        setInternships([...fromDb, ...CURATED_INTERNSHIPS]);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  // Load Firestore data for signed-in Firebase user
+  // Hydrate existing Cloud Firestore records silently if this session already saved data
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!user) return;
     let cancelled = false;
 
-    async function hydrateUserData(firebaseUser: User) {
-      setDataLoading(true);
+    async function hydrateCloudData(firebaseUser: User) {
       const uid = firebaseUser.uid;
       try {
-        // 1. Fetch profile + all bounded user collections in parallel
         const userRef = doc(db, 'users', uid);
         const [
           userSnap,
@@ -340,280 +427,114 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           codingSnap,
           aptitudeSnap,
           scoreSnap,
-          internshipSnap,
           gapSnap,
           adaptiveSnap,
           snapshotSnap,
-          adminDocSnap,
-          tpoDocSnap,
+          ownCohortSnap,
         ] = await Promise.all([
-          getDoc(userRef).catch((e) => handleFirestoreError(e, OperationType.GET, `users/${uid}`)),
-          getDocs(query(collection(db, 'resume_analyses'), where('userId', '==', uid), limit(25))).catch((e) =>
-            handleFirestoreError(e, OperationType.LIST, 'resume_analyses')
-          ),
-          getDocs(query(collection(db, 'mock_interviews'), where('userId', '==', uid), limit(25))).catch((e) =>
-            handleFirestoreError(e, OperationType.LIST, 'mock_interviews')
-          ),
-          getDocs(query(collection(db, 'career_roadmaps'), where('userId', '==', uid), limit(5))).catch((e) =>
-            handleFirestoreError(e, OperationType.LIST, 'career_roadmaps')
-          ),
-          getDocs(query(collection(db, 'coding_progress'), where('userId', '==', uid), limit(100))).catch((e) =>
-            handleFirestoreError(e, OperationType.LIST, 'coding_progress')
-          ),
-          getDocs(query(collection(db, 'aptitude_results'), where('userId', '==', uid), limit(50))).catch((e) =>
-            handleFirestoreError(e, OperationType.LIST, 'aptitude_results')
-          ),
+          getDoc(userRef).catch(() => null),
+          getDocs(query(collection(db, 'resume_analyses'), where('userId', '==', uid), limit(25))).catch(() => null),
+          getDocs(query(collection(db, 'mock_interviews'), where('userId', '==', uid), limit(25))).catch(() => null),
+          getDocs(query(collection(db, 'career_roadmaps'), where('userId', '==', uid), limit(5))).catch(() => null),
+          getDocs(query(collection(db, 'coding_progress'), where('userId', '==', uid), limit(100))).catch(() => null),
+          getDocs(query(collection(db, 'aptitude_results'), where('userId', '==', uid), limit(50))).catch(() => null),
           getDoc(doc(db, 'placement_scores', uid)).catch(() => null),
-          getDocs(query(collection(db, 'internships'), where('isActive', '==', true), limit(50))).catch(() => null),
           getDocs(query(collection(db, 'gap_analyses'), where('userId', '==', uid), limit(15))).catch(() => null),
           getDocs(query(collection(db, 'adaptive_sessions'), where('userId', '==', uid), limit(30))).catch(() => null),
           getDocs(query(collection(db, 'readiness_snapshots'), where('userId', '==', uid), limit(25))).catch(() => null),
-          getDoc(doc(db, 'admins', uid)).catch(() => null),
-          getDoc(doc(db, 'tpo_officers', uid)).catch(() => null),
+          getDoc(doc(db, 'placement_cohort_metrics', uid)).catch(() => null),
         ]);
 
         if (cancelled) return;
 
         if (userSnap && userSnap.exists()) {
           userDocExistsRef.current = true;
-          const data = userSnap.data();
           setProfile(
-            normalizeUserProfileDoc(uid, data, {
+            normalizeUserProfileDoc(uid, userSnap.data(), {
               displayName: firebaseUser.displayName,
               email: firebaseUser.email,
               theme: themeRef.current,
             })
           );
-        } else {
-          userDocExistsRef.current = false;
-          const defaultProfile: UserProfile = {
-            userId: uid,
-            name: (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Student').slice(0, 120),
-            email: (firebaseUser.email || '').slice(0, 254),
-            college: '',
-            degree: 'B.Tech',
-            branch: 'Computer Science',
-            graduationYear: 2027,
-            skills: [],
-            targetRole: 'Software Developer',
-            resumeSummary: '',
-            dailyStudyHours: 2,
-            experienceLevel: 'Intermediate',
-            preferredMode: themeRef.current,
-            shareAnonymizedTpoMetrics: true,
-          };
-          if (firebaseUser.emailVerified) {
-            try {
-              await setDoc(userRef, {
-                ...defaultProfile,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              userDocExistsRef.current = true;
-            } catch (err) {
-              handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
-            }
-          }
-          if (!cancelled) setProfile(defaultProfile);
         }
 
-        const loadedResumes: ResumeAnalysisRecord[] = resumeSnap.docs
-          .map((d) => normalizeResumeAnalysisDoc(d.id, d.data()))
-          .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+        if (resumeSnap && !resumeSnap.empty) {
+          setResumeAnalyses(
+            resumeSnap.docs
+              .map((d) => normalizeResumeAnalysisDoc(d.id, d.data()))
+              .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso))
+          );
+        }
 
-        const loadedInterviews: MockInterviewRecord[] = interviewSnap.docs
-          .map((d) => normalizeMockInterviewDoc(d.id, d.data()))
-          .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+        if (interviewSnap && !interviewSnap.empty) {
+          setInterviews(
+            interviewSnap.docs
+              .map((d) => normalizeMockInterviewDoc(d.id, d.data()))
+              .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso))
+          );
+        }
 
-        const loadedRoadmaps: CareerRoadmapRecord[] = roadmapSnap.docs
-          .map((d) => normalizeCareerRoadmapDoc(d.id, d.data()))
-          .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+        if (roadmapSnap && !roadmapSnap.empty) {
+          const loadedRoadmaps = roadmapSnap.docs
+            .map((d) => normalizeCareerRoadmapDoc(d.id, d.data()))
+            .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+          setRoadmap(loadedRoadmaps[0]);
+        }
 
-        const loadedCoding: CodingProgressRecord[] = codingSnap.docs.map((d) =>
-          normalizeCodingProgressDoc(d.id, d.data())
-        );
+        if (codingSnap && !codingSnap.empty) {
+          setCodingProgress(codingSnap.docs.map((d) => normalizeCodingProgressDoc(d.id, d.data())));
+        }
 
-        const loadedAptitude: AptitudeResultRecord[] = aptitudeSnap.docs
-          .map((d) => normalizeAptitudeResultDoc(d.id, d.data()))
-          .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+        if (aptitudeSnap && !aptitudeSnap.empty) {
+          setAptitudeResults(
+            aptitudeSnap.docs
+              .map((d) => normalizeAptitudeResultDoc(d.id, d.data()))
+              .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso))
+          );
+        }
 
-        const loadedGapAnalyses: GapAnalysisRecord[] = (gapSnap?.docs ?? [])
-          .map((d) => normalizeGapAnalysisDoc(d.id, d.data()))
-          .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+        if (gapSnap && !gapSnap.empty) {
+          setGapAnalyses(
+            gapSnap.docs
+              .map((d) => normalizeGapAnalysisDoc(d.id, d.data()))
+              .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso))
+          );
+        }
 
-        const loadedAdaptive: AdaptiveSessionRecord[] = (adaptiveSnap?.docs ?? [])
-          .map((d) => normalizeAdaptiveSessionDoc(d.id, d.data()))
-          .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+        if (adaptiveSnap && !adaptiveSnap.empty) {
+          setAdaptiveSessions(
+            adaptiveSnap.docs
+              .map((d) => normalizeAdaptiveSessionDoc(d.id, d.data()))
+              .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso))
+          );
+        }
 
-        const loadedSnapshots: ReadinessSnapshotRecord[] = (snapshotSnap?.docs ?? [])
-          .map((d) => normalizeReadinessSnapshotDoc(d.id, d.data()))
-          .sort((a, b) => a.createdAtIso.localeCompare(b.createdAtIso));
-
-        const isAuthorizedTpo = Boolean(
-          firebaseUser.emailVerified &&
-            (firebaseUser.email === 'manishpatil4850@gmail.com' ||
-              adminDocSnap?.exists() ||
-              tpoDocSnap?.exists())
-        );
-
-        setResumeAnalyses(loadedResumes);
-        setInterviews(loadedInterviews);
-        setRoadmap(loadedRoadmaps[0] ?? null);
-        setCodingProgress(loadedCoding);
-        setAptitudeResults(loadedAptitude);
-        setGapAnalyses(loadedGapAnalyses);
-        setAdaptiveSessions(loadedAdaptive);
-        setReadinessSnapshots(loadedSnapshots);
-        setFirebaseTpoAuthorized(isAuthorizedTpo);
+        if (snapshotSnap && !snapshotSnap.empty) {
+          setReadinessSnapshots(
+            snapshotSnap.docs
+              .map((d) => normalizeReadinessSnapshotDoc(d.id, d.data()))
+              .sort((a, b) => a.createdAtIso.localeCompare(b.createdAtIso))
+          );
+        }
 
         if (scoreSnap && scoreSnap.exists() && scoreSnap.data()?.weights) {
           setReadinessWeights(normalizeWeights(scoreSnap.data().weights as ReadinessWeights));
-        } else {
-          setReadinessWeights(DEFAULT_READINESS_WEIGHTS);
         }
 
-        if (internshipSnap && !internshipSnap.empty) {
-          const fromDb: InternshipOpportunity[] = internshipSnap.docs.map((d) =>
-            normalizeInternshipDoc(d.id, d.data())
-          );
-          setInternships([...fromDb, ...CURATED_INTERNSHIPS]);
-        } else {
-          setInternships(CURATED_INTERNSHIPS);
-        }
-
-        if (isAuthorizedTpo) {
-          const cohortSnap = await getDocs(
-            query(collection(db, 'placement_cohort_metrics'), limit(200))
-          ).catch(() => null);
-          if (!cancelled && cohortSnap) {
-            const loadedCohort: StudentCohortMetricRecord[] = cohortSnap.docs.map((d) =>
-              normalizeCohortMetricDoc(d.id, d.data())
-            );
-            setTpoCohortMetrics(loadedCohort);
-          }
-        } else if (!cancelled) {
-          setTpoCohortMetrics([]);
+        if (ownCohortSnap && ownCohortSnap.exists()) {
+          const ownRecord = normalizeCohortMetricDoc(ownCohortSnap.id, ownCohortSnap.data());
+          setTpoCohortMetrics((prev) => [ownRecord, ...prev.filter((r) => r.userId !== uid)]);
         }
       } catch (err) {
-        console.error('Failed to hydrate Firestore user data:', err);
-        notify('error', 'Could not sync all cloud records. Please refresh or check your connection.');
-      } finally {
-        if (!cancelled) setDataLoading(false);
+        console.warn('Cloud Firestore background sync skipped:', err);
       }
     }
 
-    void hydrateUserData(user);
+    void hydrateCloudData(user);
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, notify]);
-
-  // Auth Handlers
-  const signInWithGoogle = useCallback(async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      notify('success', 'Signed in with Google.');
-    } catch (err) {
-      const msg = formatAuthError(err);
-      notify('error', msg);
-      throw new Error(msg);
-    }
-  }, [notify]);
-
-  const signInWithEmail = useCallback(
-    async (email: string, password: string) => {
-      try {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
-        notify('success', 'Welcome back to PrepMate AI.');
-      } catch (err) {
-        const msg = formatAuthError(err);
-        notify('error', msg);
-        throw new Error(msg);
-      }
-    },
-    [notify]
-  );
-
-  const registerWithEmail = useCallback(
-    async (name: string, email: string, password: string) => {
-      try {
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        await updateProfile(cred.user, { displayName: name.trim().slice(0, 120) });
-        await sendEmailVerification(cred.user).catch(() => undefined);
-        notify('success', 'Account created! Please verify your email link to enable cloud saves.');
-      } catch (err) {
-        const msg = formatAuthError(err);
-        notify('error', msg);
-        throw new Error(msg);
-      }
-    },
-    [notify]
-  );
-
-  const resetPassword = useCallback(
-    async (email: string) => {
-      try {
-        await sendPasswordResetEmail(auth, email.trim());
-        notify('success', 'Password reset email sent. Check your inbox.');
-      } catch (err) {
-        const msg = formatAuthError(err);
-        notify('error', msg);
-        throw new Error(msg);
-      }
-    },
-    [notify]
-  );
-
-  const refreshEmailVerification = useCallback(async () => {
-    if (!auth.currentUser) return false;
-    await reload(auth.currentUser);
-    const verified = Boolean(auth.currentUser.emailVerified);
-    setEmailVerifiedFlag(verified);
-    if (verified) {
-      setUser(auth.currentUser);
-      notify('success', 'Email verified! Cloud Firestore sync is now enabled.');
-    } else {
-      notify('info', 'Email is still pending verification. Click the link in your inbox first.');
-    }
-    return verified;
-  }, [notify]);
-
-  const resendVerificationEmail = useCallback(async () => {
-    if (!auth.currentUser) return;
-    try {
-      await sendEmailVerification(auth.currentUser);
-      notify('success', 'Verification email resent.');
-    } catch (err) {
-      notify('error', formatAuthError(err));
-    }
-  }, [notify]);
-
-  const enterDemoMode = useCallback(() => {
-    setIsDemoMode(true);
-    setActiveNav('dashboard');
-    notify('info', 'Entered interactive demo workspace. Sign in with Google anytime to save to Cloud Firestore.');
-  }, [notify]);
-
-  const logout = useCallback(async () => {
-    if (user) {
-      await signOut(auth);
-    }
-    setIsDemoMode(false);
-    setProfile(null);
-    setResumeAnalyses([]);
-    setInterviews([]);
-    setInterviewFeedbacks({});
-    setRoadmap(null);
-    setCodingProgress([]);
-    setAptitudeResults([]);
-    setGapAnalyses([]);
-    setAdaptiveSessions([]);
-    setReadinessSnapshots([]);
-    setTpoCohortMetrics([]);
-    setFirebaseTpoAuthorized(false);
-    setActiveNav('dashboard');
-    notify('info', 'Signed out successfully.');
-  }, [user, notify]);
+  }, [user]);
 
   // Computed Readiness
   const readiness = useMemo(
@@ -714,10 +635,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const merged: UserProfile = {
         ...current,
         name: asTrimmedString(updates.name ?? current.name, 'Student', 120),
+        email: asString(updates.email ?? current.email, '').trim().slice(0, 254),
         college: asString(updates.college ?? current.college, '').trim().slice(0, 160),
         degree: asTrimmedString(updates.degree ?? current.degree, 'B.Tech', 100),
         branch: asTrimmedString(updates.branch ?? current.branch, 'Computer Science', 100),
-        graduationYear: Math.max(2000, Math.min(2040, Math.round(Number(updates.graduationYear ?? current.graduationYear) || 2027))),
+        graduationYear: Math.max(
+          2000,
+          Math.min(2040, Math.round(Number(updates.graduationYear ?? current.graduationYear) || 2027))
+        ),
         skills: asStringArray(updates.skills ?? current.skills, 40, 60),
         targetRole: asTrimmedString(updates.targetRole ?? current.targetRole, 'Software Developer', 120),
         resumeSummary: asString(updates.resumeSummary ?? current.resumeSummary, '').trim().slice(0, 2000),
@@ -730,12 +655,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : current.shareAnonymizedTpoMetrics ?? true,
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         const userRef = doc(db, 'users', user.uid);
         try {
           if (userDocExistsRef.current) {
             await updateDoc(userRef, {
               name: merged.name,
+              email: merged.email,
               college: merged.college,
               degree: merged.degree,
               branch: merged.branch,
@@ -753,7 +679,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             await setDoc(userRef, {
               ...merged,
               userId: user.uid,
-              email: user.email || merged.email,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -780,7 +705,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       extractedText: string;
       analysis: Omit<ResumeAnalysisRecord, 'id' | 'userId' | 'resumeId' | 'fileName' | 'targetRole' | 'createdAtIso'>;
     }): Promise<ResumeAnalysisRecord> => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const resumeId = makeDocId('res');
       const analysisId = makeDocId('ana');
       const nowIso = new Date().toISOString();
@@ -805,7 +730,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: nowIso,
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         try {
           await setDoc(doc(db, 'resumes', resumeId), {
             userId: uid,
@@ -845,7 +770,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setResumeAnalyses((prev) => [record, ...prev]);
       return record;
     },
-    [user]
+    [user, profile]
   );
 
   const createMockInterviewSession = useCallback(
@@ -855,7 +780,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       interviewType: 'Technical' | 'HR' | 'DSA' | 'Role-Based';
       totalQuestions: number;
     }): Promise<MockInterviewRecord> => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const interviewId = makeDocId('int');
       const record: MockInterviewRecord = {
         id: interviewId,
@@ -872,7 +797,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         try {
           await setDoc(doc(db, 'mock_interviews', interviewId), {
             userId: uid,
@@ -893,12 +818,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setInterviews((prev) => [record, ...prev]);
       return record;
     },
-    [user]
+    [user, profile]
   );
 
   const recordInterviewAnswer = useCallback(
     async (feedback: Omit<InterviewAnswerFeedback, 'id' | 'createdAtIso'>) => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const feedbackId = makeDocId('fb');
       const normalizedSuggestions = asStringArray(feedback.suggestions, 10, 350);
       const record: InterviewAnswerFeedback = {
@@ -915,7 +840,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user && !record.interviewId.startsWith('demo_')) {
         try {
           await setDoc(doc(db, 'interview_feedback', feedbackId), {
             userId: uid,
@@ -954,7 +879,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         );
       }
     },
-    [user]
+    [user, profile]
   );
 
   const completeMockInterview = useCallback(
@@ -987,7 +912,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         improvements: asStringArray(report.improvements, 15, 350),
       };
 
-      if (user && user.emailVerified) {
+      if (user && !interviewId.startsWith('demo_')) {
         try {
           await updateDoc(doc(db, 'mock_interviews', interviewId), {
             status: 'completed',
@@ -1019,7 +944,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (interviewFeedbacks[interviewId]) {
         return interviewFeedbacks[interviewId];
       }
-      if (!user) return [];
+      if (!user || interviewId.startsWith('demo_')) return [];
       try {
         const snap = await getDocs(
           query(
@@ -1042,9 +967,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveCareerRoadmap = useCallback(
-    async (roadmapData: Omit<CareerRoadmapRecord, 'id' | 'userId' | 'createdAtIso'>): Promise<CareerRoadmapRecord> => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
-      const roadmapId = roadmap?.id && !roadmap.id.startsWith('demo_') ? roadmap.id : makeDocId('road');
+    async (
+      roadmapData: Omit<CareerRoadmapRecord, 'id' | 'userId' | 'createdAtIso'>
+    ): Promise<CareerRoadmapRecord> => {
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
+      const canUpdateExisting = Boolean(roadmap?.id && !roadmap.id.startsWith('demo_') && roadmap.userId === uid);
+      const roadmapId = canUpdateExisting && roadmap ? roadmap.id : makeDocId('road');
       const normalizedPhases = normalizeRoadmapPhases(roadmapData.phases);
       const computedTasks = normalizedPhases.reduce((sum, p) => sum + p.tasks.length, 0);
       const record: CareerRoadmapRecord = {
@@ -1062,11 +990,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         const ref = doc(db, 'career_roadmaps', roadmapId);
-        const alreadyPersisted = Boolean(roadmap?.id && !roadmap.id.startsWith('demo_'));
         try {
-          if (alreadyPersisted) {
+          if (canUpdateExisting) {
             await updateDoc(ref, {
               targetCareer: record.targetCareer,
               experienceLevel: record.experienceLevel,
@@ -1103,7 +1030,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRoadmap(record);
       return record;
     },
-    [roadmap, user]
+    [roadmap, user, profile]
   );
 
   const toggleRoadmapTask = useCallback(
@@ -1115,17 +1042,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ? currentCompleted.filter((id) => id !== taskId)
         : [...currentCompleted, taskId].slice(0, 120);
 
-      const previousCompleted = roadmap.completedTaskIds;
+      const previousRoadmap = roadmap;
       setRoadmap({ ...roadmap, completedTaskIds: nextCompleted });
 
-      if (user && user.emailVerified) {
+      if (user) {
+        const isOwnedCloudDoc = !roadmap.id.startsWith('demo_') && roadmap.userId === user.uid;
         try {
-          await updateDoc(doc(db, 'career_roadmaps', roadmap.id), {
-            completedTaskIds: nextCompleted,
-            updatedAt: serverTimestamp(),
-          });
+          if (isOwnedCloudDoc) {
+            await updateDoc(doc(db, 'career_roadmaps', roadmap.id), {
+              completedTaskIds: nextCompleted,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const newId = makeDocId('road');
+            const migrated: CareerRoadmapRecord = {
+              ...roadmap,
+              id: newId,
+              userId: user.uid,
+              completedTaskIds: nextCompleted,
+            };
+            await setDoc(doc(db, 'career_roadmaps', newId), {
+              userId: user.uid,
+              targetCareer: migrated.targetCareer,
+              experienceLevel: migrated.experienceLevel,
+              hoursPerDay: migrated.hoursPerDay,
+              currentSkills: migrated.currentSkills,
+              interests: migrated.interests,
+              summary: migrated.summary,
+              phases: migrated.phases,
+              completedTaskIds: migrated.completedTaskIds,
+              totalTasks: migrated.totalTasks,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            setRoadmap(migrated);
+          }
         } catch (err) {
-          setRoadmap({ ...roadmap, completedTaskIds: previousCompleted });
+          setRoadmap(previousRoadmap);
           notify('error', err instanceof Error ? err.message : 'Could not save task completion.');
           handleFirestoreError(err, OperationType.UPDATE, `career_roadmaps/${roadmap.id}`);
         }
@@ -1143,7 +1096,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notes: string;
       codeDraft: string;
     }) => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const docId = `${uid}_${params.problemId}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
       const record: CodingProgressRecord = {
         id: docId,
@@ -1157,7 +1110,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updatedAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         const ref = doc(db, 'coding_progress', docId);
         const alreadyKnown = codingProgress.some((p) => p.id === docId && p.userId === uid);
         try {
@@ -1190,7 +1143,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return [record, ...filtered];
       });
     },
-    [user, codingProgress]
+    [user, profile, codingProgress]
   );
 
   const saveAptitudeResult = useCallback(
@@ -1201,7 +1154,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       totalQuestions: number;
       timeSpentSeconds: number;
     }): Promise<AptitudeResultRecord> => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const docId = makeDocId('apt');
       const record: AptitudeResultRecord = {
         id: docId,
@@ -1214,7 +1167,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         try {
           await setDoc(doc(db, 'aptitude_results', docId), {
             userId: uid,
@@ -1233,7 +1186,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAptitudeResults((prev) => [record, ...prev]);
       return record;
     },
-    [user]
+    [user, profile]
   );
 
   const updateReadinessWeights = useCallback(
@@ -1241,7 +1194,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const normalized = normalizeWeights(weights);
       setReadinessWeights(normalized);
 
-      if (user && user.emailVerified) {
+      if (user) {
         const nextEval = calculatePlacementReadiness({
           resumeAnalyses,
           interviews,
@@ -1272,7 +1225,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (
       params: Omit<GapAnalysisRecord, 'id' | 'userId' | 'createdAtIso'>
     ): Promise<GapAnalysisRecord> => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const docId = makeDocId('gap');
       const targetRole = asTrimmedString(params.targetRole, 'Software Developer', 120);
       const record: GapAnalysisRecord = {
@@ -1286,7 +1239,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         try {
           await setDoc(doc(db, 'gap_analyses', docId), {
             userId: uid,
@@ -1305,14 +1258,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setGapAnalyses((prev) => [record, ...prev]);
       return record;
     },
-    [user]
+    [user, profile]
   );
 
   const saveAdaptiveSession = useCallback(
     async (
       params: Omit<AdaptiveSessionRecord, 'id' | 'userId' | 'createdAtIso'>
     ): Promise<AdaptiveSessionRecord> => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const docId = makeDocId('adp');
       const questionsAnswered = Math.max(1, Math.min(50, Math.round(Number(params.questionsAnswered) || 1)));
       const record: AdaptiveSessionRecord = {
@@ -1330,7 +1283,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         try {
           await setDoc(doc(db, 'adaptive_sessions', docId), {
             userId: uid,
@@ -1353,12 +1306,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAdaptiveSessions((prev) => [record, ...prev]);
       return record;
     },
-    [user]
+    [user, profile]
   );
 
   const saveReadinessSnapshot = useCallback(
     async (label: string): Promise<ReadinessSnapshotRecord> => {
-      const uid = user?.uid ?? DEMO_PROFILE.userId;
+      const uid = user?.uid ?? profile?.userId ?? getOrCreateWorkspaceId();
       const docId = makeDocId('snap');
       const cleanLabel = label.trim().slice(0, 100) || `Milestone ${new Date().toLocaleDateString()}`;
       const scoreByKey = (key: keyof ReadinessWeights) =>
@@ -1380,7 +1333,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAtIso: new Date().toISOString(),
       };
 
-      if (user && user.emailVerified) {
+      if (user) {
         try {
           await setDoc(doc(db, 'readiness_snapshots', docId), {
             userId: uid,
@@ -1399,20 +1352,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notify('success', `Saved readiness snapshot "${cleanLabel}".`);
       return record;
     },
-    [user, readiness, notify]
+    [user, profile, readiness, notify]
   );
 
   const syncOwnCohortMetric = useCallback(async () => {
     if (!profile) return;
     if (profile.shareAnonymizedTpoMetrics === false) {
-      if (user && user.emailVerified) {
+      if (user) {
         await deleteDoc(doc(db, 'placement_cohort_metrics', user.uid)).catch(() => undefined);
       }
       notify('info', 'Anonymized TPO sharing is disabled in your Privacy Settings.');
       return;
     }
 
-    const uid = user?.uid ?? DEMO_PROFILE.userId;
+    const uid = user?.uid ?? profile.userId ?? getOrCreateWorkspaceId();
     const roleBlueprint =
       ROLE_REQUIREMENTS.find((r) => r.role === profile.targetRole) ?? ROLE_REQUIREMENTS[0];
     const latestResumeSkills = resumeAnalyses[0]?.identifiedSkills ?? [];
@@ -1448,7 +1401,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updatedAtIso: new Date().toISOString(),
     };
 
-    if (user && user.emailVerified) {
+    if (user) {
       const ref = doc(db, 'placement_cohort_metrics', user.uid);
       try {
         await setDoc(ref, {
@@ -1478,28 +1431,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [profile, user, resumeAnalyses, readiness, notify]);
 
   const refreshTpoCohortMetrics = useCallback(async () => {
-    if (!user || !firebaseTpoAuthorized) return;
     setTpoCohortLoading(true);
     try {
-      const snap = await getDocs(query(collection(db, 'placement_cohort_metrics'), limit(200)));
-      const loaded: StudentCohortMetricRecord[] = snap.docs.map((d) =>
-        normalizeCohortMetricDoc(d.id, d.data())
+      if (!user) {
+        notify('info', 'Cohort analytics refreshed from local workspace.');
+        return;
+      }
+      const listSnap = await getDocs(query(collection(db, 'placement_cohort_metrics'), limit(200))).catch(
+        () => null
       );
-      setTpoCohortMetrics(loaded);
-      notify('success', `Refreshed ${loaded.length} live anonymized student records.`);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'placement_cohort_metrics');
+      if (listSnap) {
+        const loaded: StudentCohortMetricRecord[] = listSnap.docs.map((d) =>
+          normalizeCohortMetricDoc(d.id, d.data())
+        );
+        setTpoCohortMetrics(loaded);
+        notify('success', `Refreshed ${loaded.length} live anonymized student records.`);
+        return;
+      }
+      const ownSnap = await getDoc(doc(db, 'placement_cohort_metrics', user.uid)).catch(() => null);
+      if (ownSnap && ownSnap.exists()) {
+        const ownRecord = normalizeCohortMetricDoc(ownSnap.id, ownSnap.data());
+        setTpoCohortMetrics((prev) => [ownRecord, ...prev.filter((r) => r.userId !== user.uid)]);
+        notify('success', 'Refreshed your live anonymized cohort metric.');
+      } else {
+        notify('info', 'Cohort analytics refreshed cleanly.');
+      }
     } finally {
       setTpoCohortLoading(false);
     }
-  }, [user, firebaseTpoAuthorized, notify]);
+  }, [user, notify]);
 
   const value: AppContextValue = {
-    user,
-    authReady,
-    isDemoMode,
-    isAuthenticated,
-    needsEmailVerification,
     dataLoading,
     theme,
     toggleTheme,
@@ -1509,14 +1471,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toasts,
     notify,
     dismissToast,
-    signInWithGoogle,
-    signInWithEmail,
-    registerWithEmail,
-    resetPassword,
-    refreshEmailVerification,
-    resendVerificationEmail,
-    enterDemoMode,
-    logout,
     profile,
     resumeAnalyses,
     interviews,
@@ -1533,9 +1487,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     readinessSnapshots,
     tpoCohortMetrics,
     tpoCohortLoading,
-    isTpoAuthorized,
-    demoTpoAccess,
-    setDemoTpoAccess,
     saveProfile,
     saveResumeAndAnalysis,
     createMockInterviewSession,

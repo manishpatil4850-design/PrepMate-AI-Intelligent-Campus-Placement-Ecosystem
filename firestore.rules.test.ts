@@ -63,3 +63,10 @@ test('TPO Privacy & RBAC: Anonymized cohort metrics strictly exclude PII and res
   assert.doesNotMatch(cohortFnMatch[0], /'extractedText'/);
 });
 
+test('Direct-access student writes use owner-scoped isSignedIn/isOwner without open public writes', () => {
+  assert.doesNotMatch(rulesContent, /allow\s+(create|update|delete|write):\s*if\s+true\s*;/);
+  assert.match(rulesContent, /match \/users\/\{userId\}[\s\S]*?allow create:\s*if isOwner\(userId\)/);
+  assert.match(rulesContent, /match \/resumes\/\{resumeId\}[\s\S]*?allow create:\s*if isSignedIn\(\)/);
+  assert.match(rulesContent, /match \/placement_cohort_metrics\/\{userId\}[\s\S]*?allow create:\s*if isOwner\(userId\)/);
+});
+

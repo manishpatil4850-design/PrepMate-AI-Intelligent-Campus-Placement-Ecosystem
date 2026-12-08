@@ -78,7 +78,7 @@ service cloud.firestore {
         && data.userId == uid
         && isValidId(data.userId)
         && isStringBounded(data.name, 1, 120)
-        && isStringBounded(data.email, 3, 254)
+        && isStringBounded(data.email, 0, 254)
         && (!('college' in data) || isStringBounded(data.college, 0, 160))
         && (!('degree' in data) || isStringBounded(data.degree, 0, 100))
         && (!('branch' in data) || isStringBounded(data.branch, 0, 100))
@@ -397,12 +397,12 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
       allow list: if false;
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().userId == existing().userId
@@ -411,7 +411,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'college', 'degree', 'branch', 'graduationYear',
+            'name', 'email', 'college', 'degree', 'branch', 'graduationYear',
             'skills', 'targetRole', 'resumeSummary', 'dailyStudyHours',
             'experienceLevel', 'preferredMode', 'shareAnonymizedTpoMetrics', 'updatedAt'
           ])
@@ -423,40 +423,40 @@ service cloud.firestore {
     match /resumes/{resumeId} {
       allow get: if isSignedIn() && isValidId(resumeId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(resumeId)
         && isValidResumeDocument(incoming())
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(resumeId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(resumeId) && existing().userId == request.auth.uid;
     }
 
     // 3. Resume Analyses (Referentially verified against resumes/{resumeId})
     match /resume_analyses/{analysisId} {
       allow get: if isSignedIn() && isValidId(analysisId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(analysisId)
         && isValidResumeAnalysis(incoming())
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/resumes/$(incoming().resumeId))
         && get(/databases/$(database)/documents/resumes/$(incoming().resumeId)).data.userId == request.auth.uid;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(analysisId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(analysisId) && existing().userId == request.auth.uid;
     }
 
     // 4. Mock Interviews (Action-based updates + Terminal State Lock when completed)
     match /mock_interviews/{interviewId} {
       allow get: if isSignedIn() && isValidId(interviewId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(interviewId)
         && isValidMockInterview(incoming())
         && incoming().status == 'in_progress'
         && incoming().answeredCount == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(interviewId)
         && isValidMockInterview(incoming())
         && existing().userId == request.auth.uid
@@ -484,33 +484,33 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(interviewId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(interviewId) && existing().userId == request.auth.uid;
     }
 
     // 5. Interview Feedback (Referentially verified against mock_interviews/{interviewId})
     match /interview_feedback/{feedbackId} {
       allow get: if isSignedIn() && isValidId(feedbackId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(feedbackId)
         && isValidInterviewFeedback(incoming())
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/mock_interviews/$(incoming().interviewId))
         && get(/databases/$(database)/documents/mock_interviews/$(incoming().interviewId)).data.userId == request.auth.uid;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(feedbackId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(feedbackId) && existing().userId == request.auth.uid;
     }
 
     // 6. Career Roadmaps (Action-based task completion or roadmap regeneration)
     match /career_roadmaps/{roadmapId} {
       allow get: if isSignedIn() && isValidId(roadmapId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(roadmapId)
         && isValidCareerRoadmap(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(roadmapId)
         && isValidCareerRoadmap(incoming())
         && existing().userId == request.auth.uid
@@ -527,18 +527,18 @@ service cloud.firestore {
             'interests', 'summary', 'phases', 'completedTaskIds', 'totalTasks', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedUser() && isValidId(roadmapId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(roadmapId) && existing().userId == request.auth.uid;
     }
 
     // 7. Coding Progress (Owner-only status and notes tracking)
     match /coding_progress/{progressId} {
       allow get: if isSignedIn() && isValidId(progressId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(progressId)
         && isValidCodingProgress(incoming())
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(progressId)
         && isValidCodingProgress(incoming())
         && existing().userId == request.auth.uid
@@ -549,30 +549,30 @@ service cloud.firestore {
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'codeDraft', 'updatedAt'])
         );
-      allow delete: if isVerifiedUser() && isValidId(progressId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(progressId) && existing().userId == request.auth.uid;
     }
 
     // 8. Aptitude Results (Immutable test results)
     match /aptitude_results/{resultId} {
       allow get: if isSignedIn() && isValidId(resultId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(resultId)
         && isValidAptitudeResult(incoming())
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(resultId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(resultId) && existing().userId == request.auth.uid;
     }
 
     // 9. Placement Scores (Owner-only readiness weights & snapshot)
     match /placement_scores/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
       allow list: if false;
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidPlacementScore(incoming(), userId)
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidPlacementScore(incoming(), userId)
         && incoming().userId == existing().userId
@@ -584,10 +584,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 10. Internships (Active opportunities readable by signed-in users; admin-only writes)
+    // 10. Internships (Active opportunities readable publicly; admin-only writes)
     match /internships/{internshipId} {
-      allow get: if isSignedIn() && isValidId(internshipId) && existing().isActive == true;
-      allow list: if isSignedIn() && existing().isActive == true;
+      allow get: if isValidId(internshipId) && existing().isActive == true;
+      allow list: if existing().isActive == true;
       allow create: if isAdmin()
         && isValidId(internshipId)
         && isValidInternship(incoming())
@@ -607,47 +607,47 @@ service cloud.firestore {
     match /gap_analyses/{analysisId} {
       allow get: if isSignedIn() && isValidId(analysisId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(analysisId)
         && isValidGapAnalysis(incoming())
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(analysisId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(analysisId) && existing().userId == request.auth.uid;
     }
 
     // 12. Adaptive Learning Sessions (Append-only owned records)
     match /adaptive_sessions/{sessionId} {
       allow get: if isSignedIn() && isValidId(sessionId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(sessionId)
         && isValidAdaptiveSession(incoming())
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(sessionId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(sessionId) && existing().userId == request.auth.uid;
     }
 
     // 13. Readiness Snapshots (Append-only owned progress milestones)
     match /readiness_snapshots/{snapshotId} {
       allow get: if isSignedIn() && isValidId(snapshotId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(snapshotId)
         && isValidReadinessSnapshot(incoming())
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(snapshotId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(snapshotId) && existing().userId == request.auth.uid;
     }
 
     // 14. Anonymized Cohort Metrics for TPO Analytics (Zero PII; owner writes own doc; TPO/Admin reads cohort)
     match /placement_cohort_metrics/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isTpoOrAdmin());
       allow list: if isTpoOrAdmin() && existing().userId is string;
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidCohortMetric(incoming(), userId)
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidCohortMetric(incoming(), userId)
         && incoming().userId == existing().userId
@@ -658,7 +658,7 @@ service cloud.firestore {
           'technicalScore', 'interviewScore', 'resumeScore', 'missingSkills',
           'needsTraining', 'updatedAt'
         ]);
-      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId) && isValidId(userId);
     }
 
     // Admin registry (read-only for self check, managed via console)

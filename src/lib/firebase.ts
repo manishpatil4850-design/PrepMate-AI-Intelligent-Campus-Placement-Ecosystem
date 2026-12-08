@@ -1,16 +1,39 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, onAuthStateChanged, signInAnonymously, type User } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export { onAuthStateChanged, type User };
+
+/**
+ * Establishes a silent per-browser anonymous Firebase session so Firestore
+ * owner-scoped security rules continue protecting user records without any
+ * login or sign-up flow. Falls back to `null` if Anonymous Auth is disabled
+ * in the Firebase Console or unreachable offline.
+ */
+export async function ensureAnonymousSession(): Promise<User | null> {
+  if (auth.currentUser) return auth.currentUser;
+  try {
+    const cred = await signInAnonymously(auth);
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+      console.info('Firebase Anonymous Auth is not enabled; continuing with local workspace persistence.');
+    } else {
+      console.warn(
+        'Silent Firebase session initialization skipped:',
+        err instanceof Error ? err.message : err
+      );
+    }
+    return null;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -27,14 +50,7 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
   };
 }
 
@@ -48,16 +64,8 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: rawMessage,
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
+      userId: auth.currentUser?.uid ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
     },
     operationType,
     path,
@@ -65,38 +73,12 @@ export function handleFirestoreError(
   console.error('Firestore Error: ', JSON.stringify(errInfo));
 
   if (code === 'permission-denied' || rawMessage.toLowerCase().includes('missing or insufficient permissions')) {
-    throw new Error('Permission denied for this cloud operation. Ensure your account is verified and signed in.');
+    throw new Error('Permission denied for this Cloud Firestore operation. Check Firestore rules or anonymous session settings.');
   }
   if (code === 'unavailable' || rawMessage.toLowerCase().includes('offline')) {
     throw new Error('Cloud Firestore is temporarily unreachable. Check your internet connection and retry.');
   }
   throw new Error(rawMessage || 'Unable to sync changes with Cloud Firestore. Please retry.');
-}
-
-export function formatAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code ?? '';
-  switch (code) {
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Invalid email or password. Please double-check your credentials.';
-    case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Try signing in instead.';
-    case 'auth/weak-password':
-      return 'Password must be at least 6 characters long.';
-    case 'auth/invalid-email':
-      return 'Please enter a valid email address.';
-    case 'auth/popup-closed-by-user':
-      return 'Google sign-in popup was closed before completing.';
-    case 'auth/popup-blocked':
-      return 'Popup was blocked by your browser. Please allow popups for this site and retry.';
-    case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not yet enabled in the Firebase Console. Use Google Sign-In or enable Email/Password under Authentication > Sign-in method.';
-    case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a moment before trying again.';
-    default:
-      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
-  }
 }
 
 async function testConnection() {

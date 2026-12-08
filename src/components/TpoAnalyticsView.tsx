@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   EyeOff,
   GraduationCap,
-  Lock,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -62,11 +61,6 @@ function recommendIntervention(student: StudentCohortMetricRecord): string {
 
 export function TpoAnalyticsView() {
   const {
-    user,
-    isDemoMode,
-    isTpoAuthorized,
-    demoTpoAccess,
-    setDemoTpoAccess,
     tpoCohortMetrics,
     tpoCohortLoading,
     syncOwnCohortMetric,
@@ -122,55 +116,6 @@ export function TpoAnalyticsView() {
     }
   };
 
-  // RBAC Gate for unauthorized users
-  if (!isTpoAuthorized) {
-    return (
-      <div className="mx-auto max-w-2xl py-10">
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center dark:border-slate-800 dark:bg-[#0e1529]">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            <Lock className="h-6 w-6" />
-          </div>
-          <h1 className="mt-4 text-xl font-semibold text-slate-900 dark:text-white">
-            Authorized Faculty & Placement Officer Access Required
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            The TPO Analytics Dashboard is restricted via Firestore Role-Based Access Control (RBAC). Only verified institutional accounts registered in{' '}
-            <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">
-              tpo_officers
-            </code>{' '}
-            or{' '}
-            <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">
-              admins
-            </code>{' '}
-            can query campus-wide anonymized metrics.
-          </p>
-
-          <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-left text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
-            <p className="font-semibold text-slate-800 dark:text-slate-200">
-              Student Privacy Guarantee
-            </p>
-            <p className="mt-1">
-              Student names, email addresses, and raw PDF resumes remain strictly private inside owner-only collections. TPO analytics operate exclusively on anonymized student codes (e.g., CSE-27-1042) with opt-out controls in Profile Settings.
-            </p>
-          </div>
-
-          {isDemoMode && (
-            <div className="mt-6 flex justify-center">
-              <button
-                type="button"
-                onClick={() => setDemoTpoAccess(true)}
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                Switch to Authorized TPO Officer Demo View
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -179,7 +124,7 @@ export function TpoAnalyticsView() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Authorized TPO / Faculty Role
+              Campus Placement Cohort
             </span>
             <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
               <EyeOff className="h-3.5 w-3.5" />
@@ -195,15 +140,6 @@ export function TpoAnalyticsView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isDemoMode && (
-            <button
-              type="button"
-              onClick={() => setDemoTpoAccess(!demoTpoAccess)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#0e1529] dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              Test Unauthorized Student View
-            </button>
-          )}
           <button
             type="button"
             onClick={handleSyncSelf}
@@ -213,17 +149,15 @@ export function TpoAnalyticsView() {
             <UploadCloud className="h-3.5 w-3.5 text-indigo-500" />
             {syncingOwn ? 'Syncing...' : 'Sync My Anonymized Metric'}
           </button>
-          {user && (
-            <button
-              type="button"
-              onClick={refreshTpoCohortMetrics}
-              disabled={tpoCohortLoading}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${tpoCohortLoading ? 'animate-spin' : ''}`} />
-              Refresh Live Cohort
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={refreshTpoCohortMetrics}
+            disabled={tpoCohortLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${tpoCohortLoading ? 'animate-spin' : ''}`} />
+            Refresh Cohort
+          </button>
         </div>
       </div>
 

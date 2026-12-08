@@ -9,11 +9,9 @@ import {
   Crosshair,
   FileSearch,
   LayoutDashboard,
-  LogOut,
   Menu,
   MessageSquareCode,
   Moon,
-  RefreshCw,
   Settings,
   ShieldCheck,
   Sun,
@@ -25,7 +23,7 @@ import type { NavSection } from '../types';
 const NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
-  group: 'Core' | 'Practice' | 'Campus' | 'Account';
+  group: 'Core' | 'Practice' | 'Campus' | 'Preferences';
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'dashboard', label: 'Dashboard', group: 'Core', icon: LayoutDashboard },
@@ -39,23 +37,11 @@ const NAV_ITEMS: Array<{
   { id: 'aptitude', label: 'Aptitude Prep', group: 'Practice', icon: Calculator },
   { id: 'portal', label: 'Internship Portal', group: 'Practice', icon: Briefcase },
   { id: 'tpo', label: 'TPO Analytics', group: 'Campus', icon: ShieldCheck },
-  { id: 'profile', label: 'Profile & Settings', group: 'Account', icon: Settings },
+  { id: 'profile', label: 'Profile & Settings', group: 'Preferences', icon: Settings },
 ];
 
 export function LayoutShell({ children }: { children: React.ReactNode }) {
-  const {
-    activeNav,
-    setActiveNav,
-    profile,
-    theme,
-    toggleTheme,
-    logout,
-    isDemoMode,
-    needsEmailVerification,
-    refreshEmailVerification,
-    resendVerificationEmail,
-    signInWithGoogle,
-  } = useApp();
+  const { activeNav, setActiveNav, profile, theme, toggleTheme } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -74,7 +60,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
 
   const renderSidebarLinks = () => (
     <nav aria-label="Primary Workspace Navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-      {(['Core', 'Practice', 'Campus', 'Account'] as const).map((group) => (
+      {(['Core', 'Practice', 'Campus', 'Preferences'] as const).map((group) => (
         <div key={group}>
           <p className="px-3 mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
             {group}
@@ -128,7 +114,11 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
         {renderSidebarLinks()}
 
         <div className="p-4 border-t border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => handleSelectNav('profile')}
+            className="w-full flex items-center gap-3 rounded-lg p-1 -m-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+          >
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-xs font-semibold text-white">
               {initials}
             </div>
@@ -140,16 +130,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 {profile?.targetRole || 'Placement Candidate'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              aria-label="Sign out"
-              title="Sign out"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
+          </button>
         </div>
       </aside>
 
@@ -175,16 +156,6 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
             {renderSidebarLinks()}
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <LogOut className="h-4 w-4" />
-                Sign Out
-              </button>
-            </div>
           </aside>
         </div>
       )}
@@ -225,66 +196,15 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
-            {isDemoMode ? (
-              <button
-                type="button"
-                onClick={() => void signInWithGoogle()}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0"
-              >
-                Sign In to Sync
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleSelectNav('interview')}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0"
-              >
-                Start Mock Interview
-              </button>
-            )}
-          </div>
-        </header>
-
-        {/* Contextual Notice Banners (Demo Mode or Unverified Email) */}
-        {isDemoMode && (
-          <div className="border-b border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/70 dark:bg-indigo-950/30 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-900 dark:text-indigo-200">
-            <span>
-              Interactive Demo Workspace active — sample student progress is loaded locally. AI tools call the live Gemini backend.
-            </span>
             <button
               type="button"
-              onClick={() => void logout()}
-              className="font-semibold underline hover:text-indigo-700 dark:hover:text-white whitespace-nowrap"
+              onClick={() => handleSelectNav('interview')}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0"
             >
-              Return to Sign In
+              Start Mock Interview
             </button>
           </div>
-        )}
-
-        {needsEmailVerification && (
-          <div className="border-b border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-            <span>
-              Please verify your email address to enable permanent Cloud Firestore writes.
-            </span>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => void resendVerificationEmail()}
-                className="font-medium underline"
-              >
-                Resend link
-              </button>
-              <button
-                type="button"
-                onClick={() => void refreshEmailVerification()}
-                className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-700"
-              >
-                <RefreshCw className="h-3 w-3" />
-                I&apos;ve verified
-              </button>
-            </div>
-          </div>
-        )}
+        </header>
 
         {/* Viewport Content */}
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
