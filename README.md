@@ -1,139 +1,360 @@
-<<<<<<< HEAD
-# PrepMate AI — Your Personal AI Placement Coach
+# PrepMate AI – AI-Powered Placement Preparation Platform
 
 ## Project Overview
 
-**PrepMate AI** is a full-stack, AI-powered campus placement and internship preparation platform built for college students. It unifies resume auditing, interactive mock interviews, weighted placement readiness analytics, personalized learning roadmaps, DSA practice, timed aptitude drills, and verified student career portals inside one cohesive SaaS workspace.
+PrepMate AI is an AI-powered placement preparation platform designed to help college students prepare for campus placements, technical interviews, and internship opportunities.
 
----
+The platform provides multiple preparation tools in one place, including AI resume analysis, mock interviews, coding practice, aptitude preparation, career roadmaps, and placement readiness assessment.
 
-## Problem Statement
+The main objective is to simplify the placement preparation process by providing students with useful tools, personalized feedback, and structured learning guidance.
 
-College students preparing for campus placements and internships face fragmented tooling and blind spots:
+The application is accessible directly without requiring users to create an account or log in.
 
-- Resumes are frequently rejected by Applicant Tracking Systems (ATS) due to missing role keywords and unquantified project bullets.
-- Students rarely get realistic, structured mock interview feedback across Technical, HR, DSA, and Role-Based rounds before actual hiring drives.
-- Preparation across DSA, aptitude, resume building, and interview communication is scattered across unrelated sites with no honest unified measure of readiness.
+## Key Features
 
----
+### 1. AI Resume Analyzer
 
-## Solution
+The Resume Analyzer helps students improve their resumes using AI.
 
-PrepMate AI brings every stage of placement preparation into one Firebase-backed workspace powered by a secure server-side Google Gemini API layer:
+Features:
+- Upload resumes in PDF format.
+- Analyze resume content.
+- Identify strengths and weaknesses.
+- Suggest improvements.
+- Identify missing or relevant skills.
+- Provide recommendations for better resume presentation.
 
-- Extracts text from uploaded PDF/TXT resumes on the backend and generates structured ATS + section-by-section evaluations.
-- Runs one-question-at-a-time AI mock interviews with calibrated rubric scoring and comprehensive final reports.
-- Calculates Placement Readiness strictly from completed assessments with user-configurable weights (showing incomplete modules accurately instead of guessing scores).
-- Generates tailored 6-phase weekly career roadmaps synced to Cloud Firestore.
+### 2. AI Mock Interview
 
----
+The AI Mock Interview module helps students practice different types of interviews.
 
-## Features
+Features:
+- Technical interview questions.
+- HR interview questions.
+- DSA interview questions.
+- Role-based interview preparation.
+- AI-generated questions.
+- Automated answer evaluation.
+- Feedback on interview performance.
+- Identification of strengths and weaknesses.
 
-1. **Authentication & Protected Routes** — Google Sign-In, Email/Password registration & login, password reset, logout, and interactive demo preview mode.
-2. **Student Dashboard** — Live KPI tiles, Recharts readiness radar and score distribution charts, recent activity feed, and prioritized next actions.
-3. **AI Resume Analyzer** — Backend PDF/TXT text extraction (`unpdf`), target role selection, Gemini structured scoring (Overall + ATS), missing keywords, section audits, and saved analysis history.
-4. **AI Mock Interviewer** — Technical, HR, DSA, and Role-Based rounds across Easy/Medium/Hard difficulty, per-question AI grading, model answer outlines, final reports, and Firestore history.
-5. **Placement Improvement Engine (Enhanced Readiness)** — Configurable weighted scoring across DSA, Aptitude, Technical Depth, Communication & Interview, and Resume Quality, with an explainable contribution breakdown, milestone snapshot comparison (previous vs. current deltas), trajectory charts, and Gemini improvement plans.
-6. **AI Placement Gap Predictor** — Compares verified student skills and actual assessment results against configurable job-role requirements, identifies missing skills, prioritizes weaknesses (`Critical`/`High`/`Moderate`), and generates Gemini explanations detailing why each skill matters plus specific training activities.
-7. **AI Adaptive Learning** — Dynamically generates difficulty-calibrated practice questions (`Easy`/`Medium`/`Hard`) via Gemini, adapts difficulty on streaks/misses, explains incorrect answers with remediation tips, flags repeatedly misunderstood topics, and charts accuracy growth over time.
-8. **TPO Campus Analytics Dashboard (RBAC & Privacy-Preserving)** — Separate authorized faculty/placement officer portal displaying aggregate campus readiness, department-wise benchmarks, common skill gaps, and anonymized identification of students needing additional training without exposing student PII.
-9. **Personalized Career Roadmap** — Gemini-generated 6-phase roadmap (Beginner, Intermediate, Advanced, Projects, Interview Prep, Placement Prep) with weekly targets, task checkboxes, and regeneration.
-10. **Coding & DSA Practice** — 20 curated problems across all 10 core DSA topics (`Arrays`, `Strings`, `Linked Lists`, `Stacks`, `Queues`, `Trees`, `Graphs`, `Sorting`, `Searching`, `Dynamic Programming`) with AI hints, intuition explanations, solution discussions, and progress sync.
-11. **Aptitude Preparation** — Timed MCQ assessments for Quantitative Aptitude, Logical Reasoning, and Verbal Ability with automated grading, explanations, Gemini shortcuts, and history charts.
-12. **Internship & Placement Portal** — Searchable, role/skill-filtered directory of verified official university career portals alongside clearly labeled sample campus listings.
-13. **Profile & Settings** — Editable academic profile, skill inventory, daily study targets, Light/Dark theme switcher, and explicit privacy opt-in/out controls for anonymized TPO cohort sharing.
+### 3. Placement Readiness Assessment
 
----
+This feature helps students understand their preparation level for campus placements.
+
+The assessment can consider:
+- Data Structures and Algorithms.
+- Aptitude skills.
+- Technical knowledge.
+- Communication skills.
+- Interview performance.
+- Resume quality.
+
+Students can use the results to identify areas that require improvement.
+
+### 4. Personalized Career Roadmap
+
+The platform provides structured learning guidance based on career goals.
+
+Features:
+- Learning roadmaps.
+- Weekly preparation plans.
+- Skill development recommendations.
+- Career guidance.
+- Progress tracking.
+
+### 5. Coding Practice
+
+The coding practice module helps students improve their programming and problem-solving abilities.
+
+Main topics include:
+- Data Structures and Algorithms.
+- Programming fundamentals.
+- Logical problem-solving.
+- Technical interview preparation.
+
+### 6. Aptitude Preparation
+
+Students can prepare for placement aptitude examinations through different topics.
+
+Topics include:
+- Quantitative Aptitude.
+- Logical Reasoning.
+- Verbal Ability.
+- Analytical Reasoning.
+
+### 7. Internship Opportunities
+
+The platform provides access to internship-related information to help students explore opportunities and gain practical experience.
+
+### 8. Student Dashboard
+
+The dashboard provides a centralized view of placement preparation activities.
+
+It can include:
+- Placement readiness overview.
+- Learning progress.
+- Resume analysis results.
+- Interview performance.
+- Coding practice progress.
+- Personalized recommendations.
 
 ## Technology Stack
 
-- **Frontend:** React 19, TypeScript, Tailwind CSS v4, Recharts, Lucide React
-- **Backend:** Express.js (`server.ts`) with Vite middleware in dev and static serving in production
-- **AI Engine:** `@google/genai` SDK (`gemini-4-hydrogen` with automatic fallback) running strictly on the server with structured JSON schemas (`responseSchema`)
-- **PDF Parsing:** `multer` + `unpdf` on the server
-- **Database & Auth:** Firebase Authentication, Cloud Firestore, hardened `firestore.rules`
+| Technology | Purpose |
+|---|---|
+| React.js | Frontend development |
+| TypeScript | Type-safe development |
+| Tailwind CSS | UI styling |
+| Firebase Firestore | Database |
+| Firebase Storage | File storage |
+| Google Gemini API | AI integration |
+| Node.js | Backend runtime |
+| Vercel | Deployment |
+| Git and GitHub | Version control |
 
----
+## System Architecture
 
-## Firebase Configuration
+PrepMate AI follows a frontend and backend architecture.
 
-1. Firebase Authentication and Cloud Firestore are configured via `firebase-applet-config.json`.
-2. **Google Sign-In** works out of the box once provisioned.
-3. **Enabling Email/Password Auth (Optional):** If you want students to register and sign in with email and password in addition to Google Sign-In, open the [Firebase Console](https://console.firebase.google.com/) -> **Authentication** -> **Sign-in method** -> enable **Email/Password**.
-4. **Authorizing TPO / Faculty Accounts:** Add the verified user's Firebase UID as a document ID under `/tpo_officers/{uid}` (or `/admins/{uid}`) in Firestore to grant RBAC read access to `/placement_cohort_metrics`.
-5. **Firestore Collections:**
-   - `users`, `resumes`, `resume_analyses`, `mock_interviews`, `interview_feedback`, `career_roadmaps`, `coding_progress`, `aptitude_results`, `placement_scores`, `internships`
-   - `gap_analyses`, `adaptive_sessions`, `readiness_snapshots` (owner-only student records)
-   - `placement_cohort_metrics` (zero-PII anonymized student metrics; owner writes own doc, only authorized TPO/Admin officers can list cohort)
-   - `admins`, `tpo_officers` (RBAC registries)
-6. Security rules in `firestore.rules` enforce strict owner-only isolation, zero-PII enforcement on cohort analytics, email verification for writes, referential integrity, terminal state locking on completed interviews, server timestamps, and payload size bounds.
-
----
-
-## Gemini API Configuration
-
-All Gemini requests run exclusively through `/api/ai/*` routes in `server.ts`. Never expose API keys in frontend bundles.
-
-Set the server environment variable (see `.env.example`):
-
-```bash
-GEMINI_API_KEY="your_gemini_api_key"
+```text
+              User
+                |
+                |
+          React Frontend
+                |
+                |
+           Backend API
+                |
+         ----------------
+         |              |
+         |              |
+     Gemini API      Firebase
+         |              |
+         |              |
+    AI Responses     Firestore
+                    Storage
 ```
 
----
+### Frontend
 
-## Installation Instructions
+The frontend is developed using React and TypeScript. It provides the user interface, dashboards, and interactive application features.
+
+### Backend
+
+The backend handles API requests, communicates with the Gemini API, processes responses, and manages error handling.
+
+### Database
+
+Firebase Firestore is used for application data storage. Firebase Storage can be used for supported file storage requirements.
+
+### AI Integration
+
+Google Gemini API is integrated to provide AI-powered resume analysis, interview questions, answer evaluation, and personalized recommendations.
+
+## AI Integration and Error Handling
+
+The application uses Google Gemini API for its AI-powered features.
+
+The AI integration supports:
+- Resume analysis.
+- Interview question generation.
+- Interview answer evaluation.
+- Career recommendations.
+- Learning roadmap generation.
+- Skill gap identification.
+
+The backend includes error handling for common API issues, such as:
+- API quota exhaustion.
+- Rate limiting.
+- Temporary server errors.
+- Model unavailability.
+- Invalid responses.
+
+Fallback mechanisms can be used to improve availability when supported models are unavailable.
+
+## Security and Privacy
+
+Security is considered during application development.
+
+- API keys are configured through environment variables.
+- Sensitive server-side credentials are not exposed in frontend code.
+- Backend endpoints handle AI requests.
+- Firestore security rules control database access.
+- Users can access the public application without authentication.
+
+Public application access does not mean unrestricted database access. Database permissions should follow the application's security requirements.
+
+## Getting Started
+
+Follow the instructions below to run the project locally.
+
+### Prerequisites
+
+Install the following tools:
+
+- Node.js
+- npm
+- Git
+- Firebase project
+- Google Gemini API key
+
+### Step 1: Clone the Repository
 
 ```bash
-# 1. Install dependencies
+git clone YOUR_GITHUB_REPOSITORY_URL
+```
+
+### Step 2: Navigate to the Project Directory
+
+```bash
+cd PrepMate-AI
+```
+
+### Step 3: Install Dependencies
+
+```bash
 npm install
-
-# 2. Configure environment variables
-cp .env.example .env
-# Add your GEMINI_API_KEY to .env
-
-# 3. Start the full-stack development server (port 3000)
-npm run dev
-
-# 4. Run unit tests & security rule audits
-npx --yes tsx --test src/utils/scoring.test.ts src/utils/improvement.test.ts firestore.rules.test.ts
-npx eslint firestore.rules
 ```
 
----
+### Step 4: Configure Environment Variables
 
-## Deployment Instructions
+Create a `.env` file in the project root directory.
 
-1. Build the production frontend bundle:
-   ```bash
-   npm run build
-   ```
-2. Start the production Express server serving both `/api/*` routes and `dist/`:
-   ```bash
-   NODE_ENV=production npm start
-   ```
-3. Deploy Firestore security rules whenever `firestore.rules` changes (via Firebase CLI `firebase deploy --only firestore:rules` or AI Studio Firebase deploy).
-4. Compatible with **Google Cloud Run**, **Render**, **Railway**, or **Firebase App Hosting** (requires Node.js 22+ to run `server.ts`).
+Add the Firebase configuration required by the frontend.
 
----
+```env
+VITE_FIREBASE_API_KEY=your_firebase_api_key
+VITE_FIREBASE_AUTH_DOMAIN=your_project.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=your_project_id
+VITE_FIREBASE_STORAGE_BUCKET=your_storage_bucket
+VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
+VITE_FIREBASE_APP_ID=your_app_id
+```
 
-## Assumptions and Limitations
+Configure the Gemini API key on the server.
 
-- **No Remote Code Execution Sandbox:** The Coding & DSA module provides a drafting scratchpad, progress tracking, and static Gemini code review. It intentionally does **not** claim code has passed automated hidden test cases without an isolated sandboxed code execution service.
-- **Verified Career Portals vs. Live Scraping:** The Internship & Placement Portal links to verified official university career pages (`Google`, `Microsoft`, `Amazon`, `Atlassian`, `Stripe`, `NVIDIA`, `GitHub`) plus clearly labeled sample development listings rather than fabricating job openings or unverified URLs.
-- **Email Verification:** Firestore write rules enforce verified accounts (`email_verified == true`). Google Sign-In accounts are verified automatically; Email/Password registrants receive a verification email before cloud writes are enabled.
-- **Security Rules Review:** Always review and further tailor `firestore.rules` to your institution's production policies before launching broadly.
-=======
-<div align="center">
+```env
+GEMINI_API_KEY=your_gemini_api_key
+```
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Important:
+- Do not upload real API keys to GitHub.
+- Add `.env` to `.gitignore`.
+- Configure production environment variables in Vercel.
+- Keep server-side API credentials secure.
 
-  <h1>Built with AI Studio</h2>
+### Step 5: Start the Development Server
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+npm run dev
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+Open the local development URL displayed in the terminal.
 
-</div>
->>>>>>> a26931c755cf5e9b7799bbf022cd45c6931e1189
+### Step 6: Build the Project
+
+```bash
+npm run build
+```
+
+If the project uses a separate API build script, run:
+
+```bash
+npm run build:api
+```
+
+## Deployment
+
+The application can be deployed using Vercel.
+
+Deployment process:
+
+1. Push the project to GitHub.
+2. Open the Vercel dashboard.
+3. Import the GitHub repository.
+4. Configure the required environment variables.
+5. Verify the build configuration.
+6. Deploy the application.
+7. Open the generated deployment URL.
+
+## Project Structure
+
+The following is a conceptual representation of the project structure. Actual filenames may differ.
+
+```text
+PrepMate-AI/
+|
+|-- public/
+|
+|-- src/
+|   |-- components/
+|   |-- pages/
+|   |-- features/
+|   |-- services/
+|   |-- hooks/
+|   |-- utils/
+|   |-- assets/
+|   |-- App.tsx
+|
+|-- server/
+|   |-- vercelHandler.ts
+|
+|-- api/
+|
+|-- .env.example
+|-- .gitignore
+|-- package.json
+|-- tsconfig.json
+|-- vite.config.ts
+|-- vercel.json
+|-- README.md
+```
+
+## Project Objectives
+
+The main objectives of PrepMate AI are:
+
+1. Simplify campus placement preparation.
+2. Help students identify skill gaps.
+3. Provide AI-powered interview practice.
+4. Improve resume quality.
+5. Generate structured learning roadmaps.
+6. Support coding and aptitude preparation.
+7. Make placement preparation more accessible.
+
+## Future Enhancements
+
+Possible future improvements include:
+
+- Voice-based mock interviews.
+- More programming languages for coding practice.
+- Company-specific interview preparation.
+- Advanced placement analytics.
+- Improved career recommendations.
+- Additional internship and job opportunities.
+- More detailed performance tracking.
+
+## Project Information
+
+Project Name: PrepMate AI
+
+Category: Artificial Intelligence and Education Technology
+
+Domain: Campus Placement Preparation
+
+Frontend: React and TypeScript
+
+Backend: Node.js
+
+Database: Firebase Firestore
+
+AI Integration: Google Gemini API
+
+Deployment: Vercel
+
+Version Control: Git and GitHub
+
+## Conclusion
+
+PrepMate AI aims to provide students with a centralized platform for placement preparation. By combining AI-based tools, coding practice, aptitude preparation, and career guidance, the project helps students prepare for technical interviews and campus recruitment processes.
